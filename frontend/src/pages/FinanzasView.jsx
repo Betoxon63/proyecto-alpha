@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Download, Calendar } from 'lucide-react';
+import { Search, Download, Calendar, Eye, X, Receipt } from 'lucide-react';
 import { obtenerFacturas } from '../services_api/inventarioService';
 import { exportarExcel } from '../utils/exportarExcel';
+import { obtenerUrlMedia } from '../utils/imagenIA';
 import '../styles/FinanzasView.css';
 
 // Meses para filtrar.
@@ -18,6 +19,9 @@ const formatearMes = (claveMes) => {
     return `${NOMBRES_MESES[indice]} ${anio}`;
 };
 
+// Protege cada celda antes de guardarla en una plantilla CSV.
+const limpiarCeldaCSV = (valor) => `"${String(valor ?? '').replace(/"/g, '""')}"`;
+
 // Pantalla de resumen de gastos en facturas de compra.
 export default function FinanzasView() {
     const [facturas, setFacturas] = useState([]);
@@ -25,6 +29,7 @@ export default function FinanzasView() {
     const [busqueda, setBusqueda] = useState('');
     const [cargando, setCargando] = useState(true);
     const [errorMsg, setErrorMsg] = useState('');
+    const [modalFotoRespaldo, setModalFotoRespaldo] = useState(null);
 
     // Consulta todas las facturas guardadas en el servidor.
     const cargarFacturas = async () => {
@@ -38,11 +43,17 @@ export default function FinanzasView() {
                 const totalFac = Number(f.total || 0);
                 const netoFac = Math.round(totalFac / 1.19);
                 const ivaFac = totalFac - netoFac;
-                const primerDetalle = f.detalles?.[0];
-                const unidadTxt = primerDetalle?.unidad_nombre ? ` ${primerDetalle.unidad_nombre}` : 'x';
-                const textoDetalle = primerDetalle
-                    ? `${primerDetalle.cantidad}${unidadTxt} | ${primerDetalle.articulo_nombre}`
-                    : f.observaciones || 'Compra de materiales';
+                const detallesLista = Array.isArray(f.detalles) ? f.detalles : [];
+                let textoDetalle = f.observaciones || 'Compra de materiales';
+                if (detallesLista.length === 1) {
+                    const d = detallesLista[0];
+                    const uTxt = d.unidad_nombre ? ` ${d.unidad_nombre}` : 'x';
+                    textoDetalle = `${d.cantidad}${uTxt} | ${d.articulo_nombre}`;
+                } else if (detallesLista.length > 1) {
+                    textoDetalle = `${detallesLista.length} ítems: ${detallesLista
+                        .map((d) => `${d.cantidad} ${d.unidad_nombre || 'un'} ${d.articulo_nombre}`)
+                        .join(', ')}`;
+                }
                 
                 return {
                     id_factura: f.id_factura,
@@ -55,6 +66,7 @@ export default function FinanzasView() {
                     iva: ivaFac,
                     total: totalFac,
                     estado: 'Registrada',
+                    imagen_respaldo: f.imagen_respaldo || null,
                 };
             });
 
@@ -224,19 +236,20 @@ export default function FinanzasView() {
                                 <th className='finanzas-th-right'>Valor Neto</th>
                                 <th className='finanzas-th-right'>IVA (19%)</th>
                                 <th className='finanzas-th-right'>Total Factura</th>
+                                <th className='finanzas-th-center'>Respaldo Físico</th>
                                 <th className='finanzas-th-center'>Estado</th>
                             </tr>
                         </thead>
                         <tbody>
                             {cargando ? (
                                 <tr>
-                                    <td colSpan={8} className='finanzas-empty-row'>
+                                    <td colSpan={9} className='finanzas-empty-row'>
                                         Cargando facturas registradas...
                                     </td>
                                 </tr>
                             ) : facturasFiltradas.length === 0 ? (
                                 <tr>
-                                    <td colSpan={8} className='finanzas-empty-row'>
+                                    <td colSpan={9} className='finanzas-empty-row'>
                                         No hay facturas registradas para los filtros seleccionados.
                                     </td>
                                 </tr>
@@ -257,6 +270,33 @@ export default function FinanzasView() {
                                             ${f.total.toLocaleString('es-CL')}
                                         </td>
                                         <td className='finanzas-td-center'>
+                                            {f.imagen_respaldo ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setModalFotoRespaldo(f)}
+                                                    style={{
+                                                        background: 'var(--color-fondo-suave, #ecfdf5)',
+                                                        border: '1px solid #a7f3d0',
+                                                        color: '#065f46',
+                                                        borderRadius: '6px',
+                                                        padding: '4px 8px',
+                                                        fontSize: '11px',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px'
+                                                    }}
+                                                    title="Ver foto o escaneo del documento físico"
+                                                >
+                                                    <Eye size={12} />
+                                                    <span>Ver Guía</span>
+                                                </button>
+                                            ) : (
+                                                <span style={{ color: '#94a3b8', fontSize: '11.5px' }}>Manual</span>
+                                            )}
+                                        </td>
+                                        <td className='finanzas-td-center'>
                                             <span className='finanzas-status-badge paid'>
                                                 {f.estado}
                                             </span>
@@ -268,6 +308,40 @@ export default function FinanzasView() {
                     </table>
                 </div>
             </div>
+
+            {/* MODAL PARA VER EL RESPALDO FÍSICO DE LA FACTURA / GUÍA */}
+            {modalFotoRespaldo && (
+                <div className="compras-modal-overlay" style={{ zIndex: 1100 }}>
+                    <div className="compras-modal-card" style={{ maxWidth: '850px', width: '94vw', maxHeight: '92vh', display: 'flex', flexDirection: 'column', borderRadius: '14px', overflow: 'hidden' }}>
+                        <div style={{ background: '#047857', color: '#ffffff', padding: '14px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                <Receipt size={22} />
+                                <div>
+                                    <strong style={{ fontSize: '15px', display: 'block' }}>Respaldo Físico - {modalFotoRespaldo.documento}</strong>
+                                    <span style={{ fontSize: '12px', opacity: 0.9 }}>
+                                        {modalFotoRespaldo.proveedor} • Fecha: {modalFotoRespaldo.fecha} • Total: ${Number(modalFotoRespaldo.total).toLocaleString('es-CL')}
+                                    </span>
+                                </div>
+                            </div>
+                            <button 
+                                type="button" 
+                                onClick={() => setModalFotoRespaldo(null)} 
+                                style={{ background: 'transparent', border: 'none', color: '#ffffff', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '4px' }}
+                                title="Cerrar vista previa"
+                            >
+                                <X size={20} />
+                            </button>
+                        </div>
+                        <div style={{ padding: '16px', overflowY: 'auto', flex: 1, textAlign: 'center', background: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <img 
+                                src={obtenerUrlMedia(modalFotoRespaldo.imagen_respaldo)} 
+                                alt={`Respaldo ${modalFotoRespaldo.documento}`}
+                                style={{ maxWidth: '100%', maxHeight: '74vh', objectFit: 'contain', borderRadius: '8px', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.5)' }} 
+                            />
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

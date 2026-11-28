@@ -45,6 +45,11 @@ export const rechazarSolicitud = (id, datos) =>
 export const confirmarRecepcionSolicitud = (id) => 
     api.post(`/solicitudes/${id}/confirmar-recepcion/`);
 
+// Digitalización inteligente de documentos en papel mediante IA (Gemini API o Ollama Local).
+// Se asigna un timeout de 180s (3 min) para dar margen suficiente a modelos locales en CPU/GPU
+export const digitalizarDocumento = (imagen_b64, motor = 'gemini') =>
+    api.post('/digitalizacion/analizar/', { imagen_b64, motor }, { timeout: 180000 });
+
 // Administración de cuentas de trabajadores y cargos disponibles.
 export const obtenerUsuarios = () => api.get('/usuarios/');
 export const crearUsuario = (datos) => api.post('/usuarios/', datos);

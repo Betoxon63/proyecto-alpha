@@ -74,8 +74,11 @@ class PermisoArticulos(BasePermission):
         # Bodega puede ver, crear y editar fichas, pero no borrar materiales.
         if rol == Rol.BODEGA and request.method in ('GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH'):
             return True
-        # Finanzas y Supervisor solo pueden consultar el catálogo.
-        if rol in (Rol.FINANZAS, Rol.SUPERVISOR) and request.method in SAFE_METHODS:
+        # Finanzas puede consultar el catálogo y crear fichas nuevas (sin stock inicial) al digitalizar facturas.
+        if rol == Rol.FINANZAS and request.method in ('GET', 'HEAD', 'OPTIONS', 'POST'):
+            return True
+        # Supervisor solo puede consultar el catálogo.
+        if rol == Rol.SUPERVISOR and request.method in SAFE_METHODS:
             return True
 
         registrar_denegacion(request, "Catálogo de Bodega")

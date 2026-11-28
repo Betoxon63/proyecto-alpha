@@ -95,7 +95,7 @@ class DetalleFacturaSerializer(serializers.ModelSerializer):
         model = DetalleFactura
         fields = [
             'id_detalle_factura', 'id_articulo', 'articulo_nombre',
-            'articulo_codigo', 'unidad_nombre','cantidad', 'precio_unitario'
+            'articulo_codigo', 'unidad_nombre', 'cantidad', 'precio_unitario', 'descuento_porcentaje'
         ]
 
 
@@ -110,7 +110,7 @@ class FacturaSerializer(serializers.ModelSerializer):
         fields = [
             'id_factura', 'numero_documento', 'fecha_ingreso',
             'id_proveedor', 'proveedor_nombre', 'proveedor_rut',
-            'observaciones', 'total', 'detalles'
+            'observaciones', 'total', 'detalles', 'imagen_respaldo'
         ]
 
 # Prepara los datos completos de cada solicitud de reposición para mostrarla en pantalla.
@@ -126,6 +126,7 @@ class SolicitudReposicionSerializer(serializers.ModelSerializer):
     proveedor_nombre = serializers.CharField(source='id_proveedor.razon_social', read_only=True, allow_null=True)
     factura_numero = serializers.IntegerField(source='id_factura.numero_documento', read_only=True, allow_null=True)
     factura_total = serializers.IntegerField(source='id_factura.total', read_only=True, allow_null=True)
+    factura_imagen_respaldo = serializers.CharField(source='id_factura.imagen_respaldo', read_only=True, allow_null=True)
     solicitado_por_nombre = serializers.CharField(source='solicitado_por.nombre', read_only=True)
     gestionado_por_nombre = serializers.CharField(source='gestionado_por.nombre', read_only=True, allow_null=True)
     recepcionado_por_nombre = serializers.CharField(source='recepcionado_por.nombre', read_only=True, allow_null=True)
@@ -139,7 +140,7 @@ class SolicitudReposicionSerializer(serializers.ModelSerializer):
             'articulo_codigo', 'articulo_ubicacion', 'unidad_nombre',
             'stock_actual', 'stock_minimo', 'precio_referencia',
             'cantidad_solicitada', 'estado', 'observacion_bodega', 'observacion_finanzas',
-            'id_proveedor', 'proveedor_nombre', 'id_factura', 'factura_numero', 'factura_total',
+            'id_proveedor', 'proveedor_nombre', 'id_factura', 'factura_numero', 'factura_total', 'factura_imagen_respaldo',
             'solicitado_por', 'solicitado_por_nombre',
             'gestionado_por', 'gestionado_por_nombre',
             'recepcionado_por', 'recepcionado_por_nombre',

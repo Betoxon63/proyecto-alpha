@@ -51,7 +51,8 @@ const CatalogoView = ({ usuario }) => {
     const puedeEscribir = ['administracion', 'encargado_bodega'].includes(rol);
     const puedeEliminar = rol === 'administracion';
     const puedeVerPrecios = rol !== 'supervisor_obra';
-    const bloquearStockYPrecio = Boolean(editandoId) && rol === 'encargado_bodega';
+    // Bodega solo registra o edita la ficha informativa del material; nunca modifica stock ni precio directamente.
+    const bloquearStockYPrecio = rol === 'encargado_bodega';
 
     // Carga los materiales, categorías y unidades desde el servidor.
     const cargarDatos = async () => {
@@ -159,10 +160,10 @@ const CatalogoView = ({ usuario }) => {
             id_categoria: Number(formArticulo.id_categoria),
             id_unidad_medida: Number(formArticulo.id_unidad_medida),
             ubicacion: ubicacionLimpia,
-            stock_disponible: Number(formArticulo.stock_disponible || 0),
+            stock_disponible: bloquearStockYPrecio && !editandoId ? 0 : Number(formArticulo.stock_disponible || 0),
             stock_minimo: Number(formArticulo.stock_minimo || 0),
-            stock_comprometido: Number(formArticulo.stock_comprometido || 0),
-            precio: Number(formArticulo.precio || 0),
+            stock_comprometido: bloquearStockYPrecio && !editandoId ? 0 : Number(formArticulo.stock_comprometido || 0),
+            precio: bloquearStockYPrecio && !editandoId ? 0 : Number(formArticulo.precio || 0),
         };
 
         try {
@@ -662,7 +663,9 @@ const CatalogoView = ({ usuario }) => {
                                     <div className="catalogo-lock-notice">
                                         <Lock size={15} />
                                         <span>
-                                            Para proteger el control de bodega, el stock y el precio solo se actualizan al confirmar recepciones de compra, despachos, mermas o por Administración.
+                                            {editandoId
+                                                ? 'Para proteger el control de bodega, el stock disponible, comprometido y precio solo se actualizan al confirmar recepciones de compra de Finanzas, despachos, mermas o por Administración.'
+                                                : 'En Bodega solo se registra la información del material (stock disponible y comprometido inician en 0). Para ingresar unidades, realice una Solicitud de Compra a Finanzas.'}
                                         </span>
                                     </div>
                                 )}

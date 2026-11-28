@@ -1,5 +1,9 @@
+import os
+import time
+import base64
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from django.conf import settings
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from rest_framework import viewsets, status, serializers
@@ -30,18 +34,60 @@ def registrar_accion_comercial(usuario_autor, tipo_accion, detalle_motivo, artic
     )
 
 
-# Calcula el monto neto, el IVA (19%) y el total final aplicando hasta 3 descuentos seguidos
-def calcular_totales_factura(cantidad, precio_unitario, d1=0, d2=0, d3=0):
-    bruto = Decimal(cantidad) * Decimal(precio_unitario)
+# Calcula el monto neto, el IVA (19%) y el total final aplicando descuentos por línea y hasta 3 descuentos globales seguidos.
+def calcular_totales_items(items, d1=0, d2=0, d3=0):
+    subtotal_con_desc_linea = Decimal('0')
+    for it in items:
+        bruto_linea = Decimal(it['cantidad']) * Decimal(it['precio_unitario'])
+        factor_linea = Decimal('1') - (Decimal(str(it.get('descuento_porcentaje', 0))) / Decimal('100'))
+        neto_linea = (bruto_linea * factor_linea).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+        subtotal_con_desc_linea += neto_linea
+
     factor_1 = Decimal('1') - (Decimal(str(d1)) / Decimal('100'))
     factor_2 = Decimal('1') - (Decimal(str(d2)) / Decimal('100'))
     factor_3 = Decimal('1') - (Decimal(str(d3)) / Decimal('100'))
 
-    neto_decimal = bruto * factor_1 * factor_2 * factor_3
+    neto_decimal = subtotal_con_desc_linea * factor_1 * factor_2 * factor_3
     neto = int(neto_decimal.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     iva = int((Decimal(neto) * Decimal('0.19')).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     total = neto + iva
     return neto, iva, total
+
+
+# Calcula el monto neto, el IVA (19%) y el total final para un solo material aplicando hasta 3 descuentos seguidos.
+def calcular_totales_factura(cantidad, precio_unitario, d1=0, d2=0, d3=0, descuento_linea=0):
+    return calcular_totales_items(
+        [{'cantidad': cantidad, 'precio_unitario': precio_unitario, 'descuento_porcentaje': descuento_linea}],
+        d1, d2, d3
+    )
+
+
+# Persiste en disco la imagen de respaldo escaneada/adjunta de una factura si viene en base64.
+def guardar_imagen_respaldo_factura(factura, imagen_respaldo_data):
+    if not imagen_respaldo_data:
+        return
+    texto = str(imagen_respaldo_data).strip()
+    if not texto:
+        return
+    # Si ya es una ruta /media/... existente, conservarla directamente.
+    if texto.startswith('/media/') or texto.startswith('http://') or texto.startswith('https://'):
+        factura.imagen_respaldo = texto
+        factura.save(update_fields=['imagen_respaldo'])
+        return
+    try:
+        if "," in texto:
+            texto = texto.split(",", 1)[1]
+        img_bytes = base64.b64decode(texto)
+        dir_respaldos = os.path.join(settings.MEDIA_ROOT, 'facturas_respaldos')
+        os.makedirs(dir_respaldos, exist_ok=True)
+        nombre_archivo = f"respaldo_fac_{factura.numero_documento}_{int(time.time())}.jpg"
+        ruta_disco = os.path.join(dir_respaldos, nombre_archivo)
+        with open(ruta_disco, 'wb') as f_img:
+            f_img.write(img_bytes)
+        factura.imagen_respaldo = f"{settings.MEDIA_URL}facturas_respaldos/{nombre_archivo}"
+        factura.save(update_fields=['imagen_respaldo'])
+    except Exception as e_img:
+        print(f"[Aviso] No fue posible persistir la imagen de respaldo en disco: {e_img}")
 
 
 # Convierte un dato recibido a número entero sin que el servidor falle si llega texto inválido.
@@ -67,11 +113,9 @@ def leer_descuento_seguro(valor):
     return numero
 
 
-# Revisa todos los campos de una factura (proveedor, número, montos, fecha y duplicados) entes de guardarla.
-def validar_datos_factura(datos, cantidad_por_defecto=None):
+# Revisa la cabecera de una factura (proveedor, número, fecha, observaciones, descuentos y duplicados).
+def validar_cabecera_factura(datos):
     id_proveedor = leer_entero_seguro(datos.get('id_proveedor'))
-    cantidad = leer_entero_seguro(datos.get('cantidad'), defecto=cantidad_por_defecto)
-    precio_unitario = leer_entero_seguro(datos.get('precio_unitario'))
     nro_doc_texto = str(datos.get('numero_documento') or '').upper().replace('FAC-', '').strip()
     numero_documento = leer_entero_seguro(nro_doc_texto)
 
@@ -84,18 +128,6 @@ def validar_datos_factura(datos, cantidad_por_defecto=None):
     if not numero_documento or numero_documento <= 0 or numero_documento > 2000000000:
         return None, Response(
             {"detail": "Ingrese un número de factura válido (solo números positivos)."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if not cantidad or cantidad <= 0 or cantidad > 1000000:
-        return None, Response(
-            {"detail": "La cantidad debe ser un número mayor a cero y menor a 1.000.000."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-
-    if not precio_unitario or precio_unitario <= 0 or precio_unitario > 999999999:
-        return None, Response(
-            {"detail": "El precio unitario debe ser mayor a $0 y menor a $999.999.999."},
             status=status.HTTP_400_BAD_REQUEST
         )
 
@@ -123,7 +155,6 @@ def validar_datos_factura(datos, cantidad_por_defecto=None):
         except serializers.ValidationError as exc:
             return None, Response({"detail": str(exc.detail[0])}, status=status.HTTP_400_BAD_REQUEST)
 
-
     vienen_descuentos = any(
         clave in datos for clave in ('descuento_1', 'descuento_2', 'descuento_3', 'd1', 'd2', 'd3')
     )
@@ -136,14 +167,6 @@ def validar_datos_factura(datos, cantidad_por_defecto=None):
             {"detail": "Cada descuento comercial debe ser un porcentaje válido entre 0 y 99."},
             status=status.HTTP_400_BAD_REQUEST
         )
-
-    neto, iva, total_calculado = calcular_totales_factura(cantidad, precio_unitario, d1, d2, d3)
-
-    if vienen_descuentos:
-        total_final = total_calculado
-    else:
-        total_enviado = leer_entero_seguro(datos.get('total'), defecto=0)
-        total_final = total_enviado if (total_enviado and 0 < total_enviado <= total_calculado) else total_calculado
 
     proveedor = Proveedor.objects.filter(pk=id_proveedor).first()
     if not proveedor:
@@ -163,10 +186,61 @@ def validar_datos_factura(datos, cantidad_por_defecto=None):
     return {
         'proveedor': proveedor,
         'numero_documento': numero_documento,
-        'cantidad': cantidad,
-        'precio_unitario': precio_unitario,
         'fecha_ingreso': fecha_ingreso,
         'observaciones': observaciones,
+        'd1': d1,
+        'd2': d2,
+        'd3': d3,
+        'vienen_descuentos': vienen_descuentos,
+    }, None
+
+
+# Revisa todos los campos de una factura de un solo ítem (usado en aprobación individual de solicitudes).
+def validar_datos_factura(datos, cantidad_por_defecto=None):
+    cabecera, error_resp = validar_cabecera_factura(datos)
+    if error_resp:
+        return None, error_resp
+
+    cantidad = leer_entero_seguro(datos.get('cantidad'), defecto=cantidad_por_defecto)
+    precio_unitario = leer_entero_seguro(datos.get('precio_unitario'))
+    descuento_linea = leer_descuento_seguro(datos.get('descuento_porcentaje', 0))
+
+    if not cantidad or cantidad <= 0 or cantidad > 1000000:
+        return None, Response(
+            {"detail": "La cantidad debe ser un número mayor a cero y menor a 1.000.000."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not precio_unitario or precio_unitario <= 0 or precio_unitario > 999999999:
+        return None, Response(
+            {"detail": "El precio unitario debe ser mayor a $0 y menor a $999.999.999."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if descuento_linea is None:
+        return None, Response(
+            {"detail": "El descuento de línea debe estar entre 0% y 99%."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    neto, iva, total_calculado = calcular_totales_factura(
+        cantidad, precio_unitario, cabecera['d1'], cabecera['d2'], cabecera['d3'], descuento_linea
+    )
+
+    if cabecera['vienen_descuentos']:
+        total_final = total_calculado
+    else:
+        total_enviado = leer_entero_seguro(datos.get('total'), defecto=0)
+        total_final = total_enviado if (total_enviado and 0 < total_enviado <= total_calculado) else total_calculado
+
+    return {
+        'proveedor': cabecera['proveedor'],
+        'numero_documento': cabecera['numero_documento'],
+        'cantidad': cantidad,
+        'precio_unitario': precio_unitario,
+        'descuento_porcentaje': int(descuento_linea),
+        'fecha_ingreso': cabecera['fecha_ingreso'],
+        'observaciones': cabecera['observaciones'],
         'neto': neto,
         'iva': iva,
         'total': total_final,
@@ -257,96 +331,212 @@ class FacturaViewSet(viewsets.ModelViewSet):
     permission_classes = [PermisoFacturas]
     http_method_names = ['get', 'post', 'head', 'options']
 
-    # Registra una factura de compra. Si compra Finanzas, queda "En camino" para que Bodega confirme la llegada.
+    # Registra una factura de compra (uno o múltiples materiales).
+    # Si compra Finanzas, vincula o genera solicitudes "En camino" para que Bodega confirme la llegada física.
     @transaction.atomic
     def create(self, request, *args, **kwargs):
         datos = request.data
-        id_articulo = leer_entero_seguro(datos.get('id_articulo'))
-
-        if not id_articulo:
-            return Response(
-                {"detail": "Debe seleccionar un material válido del catálogo."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        validados, error_resp = validar_datos_factura(datos)
+        cabecera, error_resp = validar_cabecera_factura(datos)
         if error_resp:
             return error_resp
-        
-        articulo = Articulo.objects.select_for_update().filter(pk=id_articulo).first()
-        if not articulo:
-            return Response(
-                {"detail": "El material seleccionado no existe en el catálogo."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+
+        detalles_raw = datos.get('detalles')
+        if not isinstance(detalles_raw, list) or len(detalles_raw) == 0:
+            id_art_unico = leer_entero_seguro(datos.get('id_articulo'))
+            if not id_art_unico:
+                return Response(
+                    {"detail": "Debe seleccionar al menos un material válido del catálogo."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            detalles_raw = [{
+                'id_articulo': id_art_unico,
+                'cantidad': datos.get('cantidad'),
+                'precio_unitario': datos.get('precio_unitario'),
+                'descuento_porcentaje': datos.get('descuento_porcentaje', 0),
+                'id_solicitud': datos.get('id_solicitud'),
+            }]
+
+        items_validados = []
+        for idx, it in enumerate(detalles_raw, start=1):
+            id_articulo = leer_entero_seguro(it.get('id_articulo'))
+            cantidad = leer_entero_seguro(it.get('cantidad'))
+            precio_unitario = leer_entero_seguro(it.get('precio_unitario'))
+            descuento_linea = leer_descuento_seguro(it.get('descuento_porcentaje', 0))
+            id_solicitud = leer_entero_seguro(it.get('id_solicitud'))
+
+            if not id_articulo:
+                return Response(
+                    {"detail": f"En la fila #{idx} debe seleccionar un material válido del catálogo."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if not cantidad or cantidad <= 0 or cantidad > 1000000:
+                return Response(
+                    {"detail": f"En la fila #{idx} la cantidad debe ser mayor a 0 y menor a 1.000.000."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if not precio_unitario or precio_unitario <= 0 or precio_unitario > 999999999:
+                return Response(
+                    {"detail": f"En la fila #{idx} el precio unitario debe ser mayor a $0 y menor a $999.999.999."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if descuento_linea is None:
+                return Response(
+                    {"detail": f"En la fila #{idx} el descuento debe estar entre 0% y 99%."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            articulo = Articulo.objects.select_for_update().select_related('id_unidad_medida').filter(pk=id_articulo).first()
+            if not articulo:
+                return Response(
+                    {"detail": f"El material de la fila #{idx} no existe en el catálogo."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            items_validados.append({
+                'articulo': articulo,
+                'cantidad': cantidad,
+                'precio_unitario': precio_unitario,
+                'descuento_porcentaje': int(descuento_linea),
+                'id_solicitud': id_solicitud,
+            })
+
+        neto, iva, total_calculado = calcular_totales_items(
+            items_validados, cabecera['d1'], cabecera['d2'], cabecera['d3']
+        )
+        if cabecera['vienen_descuentos']:
+            total_final = total_calculado
+        else:
+            total_enviado = leer_entero_seguro(datos.get('total'), defecto=0)
+            total_final = total_enviado if (total_enviado and 0 < total_enviado <= total_calculado) else total_calculado
 
         factura = Factura.objects.create(
-            numero_documento=validados['numero_documento'],
-            fecha_ingreso=validados['fecha_ingreso'],
-            id_proveedor=validados['proveedor'],
-            observaciones=validados['observaciones'],
-            total=validados['total']
+            numero_documento=cabecera['numero_documento'],
+            fecha_ingreso=cabecera['fecha_ingreso'],
+            id_proveedor=cabecera['proveedor'],
+            observaciones=cabecera['observaciones'],
+            total=total_final
         )
 
-        DetalleFactura.objects.create(
-            id_factura=factura,
-            id_articulo=articulo,
-            cantidad=validados['cantidad'],
-            precio_unitario=validados['precio_unitario']
-        )
+        guardar_imagen_respaldo_factura(factura, datos.get('imagen_respaldo') or datos.get('imagen_b64'))
 
         rol_usuario = request.user.id_rol.nombre
+        pendiente_recepcion = (rol_usuario == Rol.FINANZAS)
+        solicitudes_vinculadas = []
+        solicitudes_usadas_ids = set()
 
-        # Finanzas no modifica stock físico, deja el pedido en camino para que Bodega valide la entrega.
-        if rol_usuario == Rol.FINANZAS:
-            solicitud_auto = SolicitudReposicion.objects.create(
-                id_articulo=articulo,
-                cantidad_solicitada=validados['cantidad'],
-                estado=SolicitudReposicion.EN_CAMINO,
-                observacion_bodega="Compra directa gestionada por Finanzas (pendiente de recepción física).",
-                observacion_finanzas=validados['observaciones'] or f"Factura FAC-{factura.numero_documento}",
-                id_proveedor=validados['proveedor'],
+        for item in items_validados:
+            articulo = item['articulo']
+            cantidad = item['cantidad']
+            precio_unitario = item['precio_unitario']
+
+            DetalleFactura.objects.create(
                 id_factura=factura,
-                solicitado_por=request.user,
-                gestionado_por=request.user,
+                id_articulo=articulo,
+                cantidad=cantidad,
+                precio_unitario=precio_unitario,
+                descuento_porcentaje=item['descuento_porcentaje']
             )
-            detalle_hist = (
-                f"Compra registrada con FAC-{factura.numero_documento} ({validados['proveedor'].razon_social}) "
-                f"por {validados['cantidad']} {articulo.id_unidad_medida.nombre} | Pendiente de recepción en bodega "
-                f"(SOL-{solicitud_auto.id_solicitud:04d})"
-            )
-            registrar_accion_comercial(
-                request.user,
-                'Aprobación de Compra',
-                detalle_hist,
-                articulo=articulo,
-                cantidad=0
-            )
-            pendiente_recepcion = True
-        else:
-            # Administración puede ingresar el stock de inmediato y registrar la entrada.
-            articulo.stock_disponible += validados['cantidad']
-            articulo.precio = validados['precio_unitario']
-            articulo.save()
 
-            motivo_historial = (
-                validados['observaciones']
-                or f"Recepción Factura FAC-{factura.numero_documento} ({validados['proveedor'].razon_social})"
-            )
-            registrar_accion_comercial(
-                request.user,
-                'Entrada',
-                motivo_historial,
-                articulo=articulo,
-                cantidad=validados['cantidad']
-            )
-            pendiente_recepcion = False
+            # Buscar solicitud pendiente explícita o coincidente por artículo para evitar duplicados.
+            solicitud_pendiente = None
+            if item['id_solicitud']:
+                solicitud_pendiente = (
+                    SolicitudReposicion.objects.select_for_update(of=('self',))
+                    .filter(
+                        pk=item['id_solicitud'],
+                        id_articulo=articulo,
+                        estado=SolicitudReposicion.PENDIENTE
+                    )
+                    .exclude(pk__in=solicitudes_usadas_ids)
+                    .first()
+                )
+            if not solicitud_pendiente and rol_usuario == Rol.FINANZAS:
+                solicitud_pendiente = (
+                    SolicitudReposicion.objects.select_for_update(of=('self',))
+                    .filter(id_articulo=articulo, estado=SolicitudReposicion.PENDIENTE)
+                    .exclude(pk__in=solicitudes_usadas_ids)
+                    .order_by('fecha_solicitud')
+                    .first()
+                )
+
+            if rol_usuario == Rol.FINANZAS:
+                if solicitud_pendiente:
+                    solicitud_pendiente.cantidad_solicitada = cantidad
+                    solicitud_pendiente.estado = SolicitudReposicion.EN_CAMINO
+                    solicitud_pendiente.id_proveedor = cabecera['proveedor']
+                    solicitud_pendiente.id_factura = factura
+                    solicitud_pendiente.gestionado_por = request.user
+                    solicitud_pendiente.observacion_finanzas = (
+                        cabecera['observaciones'] or f"Factura FAC-{factura.numero_documento}"
+                    )
+                    solicitud_pendiente.save()
+                    solicitud_ref = solicitud_pendiente
+                else:
+                    solicitud_ref = SolicitudReposicion.objects.create(
+                        id_articulo=articulo,
+                        cantidad_solicitada=cantidad,
+                        estado=SolicitudReposicion.EN_CAMINO,
+                        observacion_bodega="Compra gestionada por Finanzas (pendiente de recepción física).",
+                        observacion_finanzas=cabecera['observaciones'] or f"Factura FAC-{factura.numero_documento}",
+                        id_proveedor=cabecera['proveedor'],
+                        id_factura=factura,
+                        solicitado_por=request.user,
+                        gestionado_por=request.user,
+                    )
+                solicitudes_usadas_ids.add(solicitud_ref.id_solicitud)
+                cod_sol = f"SOL-{solicitud_ref.id_solicitud:04d}"
+                solicitudes_vinculadas.append(cod_sol)
+
+                detalle_hist = (
+                    f"FAC-{factura.numero_documento} ({cabecera['proveedor'].razon_social}) · "
+                    f"{cantidad} {articulo.id_unidad_medida.nombre} de {articulo.nombre} · "
+                    f"En camino a bodega ({cod_sol})"
+                )
+                registrar_accion_comercial(
+                    request.user,
+                    'Aprobación de Compra',
+                    detalle_hist,
+                    articulo=articulo,
+                    cantidad=0
+                )
+            else:
+                # Administración puede ingresar el stock de inmediato y cerrar solicitud si estaba pendiente.
+                articulo.stock_disponible += cantidad
+                articulo.precio = precio_unitario
+                articulo.save()
+
+                if solicitud_pendiente:
+                    solicitud_pendiente.cantidad_solicitada = cantidad
+                    solicitud_pendiente.estado = SolicitudReposicion.COMPLETADA
+                    solicitud_pendiente.id_proveedor = cabecera['proveedor']
+                    solicitud_pendiente.id_factura = factura
+                    solicitud_pendiente.gestionado_por = request.user
+                    solicitud_pendiente.recepcionado_por = request.user
+                    solicitud_pendiente.observacion_finanzas = (
+                        cabecera['observaciones'] or f"Ingreso directo FAC-{factura.numero_documento}"
+                    )
+                    solicitud_pendiente.save()
+                    solicitudes_usadas_ids.add(solicitud_pendiente.id_solicitud)
+                    solicitudes_vinculadas.append(f"SOL-{solicitud_pendiente.id_solicitud:04d}")
+
+                motivo_historial = (
+                    f"Recepción Factura FAC-{factura.numero_documento} ({cabecera['proveedor'].razon_social}) · "
+                    f"{cantidad} {articulo.id_unidad_medida.nombre}"
+                )
+                registrar_accion_comercial(
+                    request.user,
+                    'Entrada',
+                    motivo_historial,
+                    articulo=articulo,
+                    cantidad=cantidad
+                )
 
         serializer = self.get_serializer(factura)
         respuesta = dict(serializer.data)
-        respuesta['neto_calculado'] = validados['neto']
-        respuesta['iva_calculado'] = validados['iva']
+        respuesta['neto_calculado'] = neto
+        respuesta['iva_calculado'] = iva
         respuesta['pendiente_recepcion'] = pendiente_recepcion
+        respuesta['solicitudes_vinculadas'] = solicitudes_vinculadas
         return Response(respuesta, status=status.HTTP_201_CREATED)
 
 
@@ -500,11 +690,17 @@ class SolicitudReposicionViewSet(viewsets.ModelViewSet):
             total=validados['total']
         )
 
+        guardar_imagen_respaldo_factura(
+            factura,
+            request.data.get('imagen_respaldo') or request.data.get('imagen_b64')
+        )
+
         DetalleFactura.objects.create(
             id_factura=factura,
             id_articulo=solicitud.id_articulo,
             cantidad=validados['cantidad'],
-            precio_unitario=validados['precio_unitario']
+            precio_unitario=validados['precio_unitario'],
+            descuento_porcentaje=validados.get('descuento_porcentaje', 0)
         )
 
         solicitud.cantidad_solicitada = validados['cantidad']

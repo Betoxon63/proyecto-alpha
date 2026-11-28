@@ -128,21 +128,46 @@ class ArticuloSerializer(serializers.ModelSerializer):
                 "precio": "El precio debe estar entre $0 y $999.999.999."
             })
 
-        # Al editar un material ya creado el Encargado de Bodega no puede alterar manualmente el Stock ni el precio sin respaldo de factura.
+        # Reglas de negocio por rol para proteger stock_disponible, stock_comprometido y precio.
         request = self.context.get('request')
-        if self.instance and request and request.user and request.user.is_authenticated:
-            if request.user.id_rol.nombre == Rol.BODEGA:
-                if 'precio' in attrs and attrs['precio'] != self.instance.precio:
+        if request and request.user and request.user.is_authenticated:
+            rol_usuario = request.user.id_rol.nombre
+
+            if rol_usuario == Rol.BODEGA:
+                if not self.instance:
+                    # Al crear un material nuevo desde Bodega, solo se registra su ficha informativa (stock y precio en 0).
+                    if (attrs.get('stock_disponible') or 0) != 0:
+                        raise serializers.ValidationError({
+                            "stock_disponible": "Bodega no puede ingresar stock inicial manualmente. Debe hacerlo mediante Solicitud de Reposición con Finanzas."
+                        })
+                    if (attrs.get('stock_comprometido') or 0) != 0:
+                        raise serializers.ValidationError({
+                            "stock_comprometido": "Bodega no puede asignar stock comprometido manualmente al crear un material."
+                        })
+                    if (attrs.get('precio') or 0) != 0:
+                        raise serializers.ValidationError({
+                            "precio": "Bodega no puede asignar precio manualmente. El precio se actualiza al recibir compras gestionadas por Finanzas."
+                        })
+                else:
+                    # Al editar un material ya creado, Bodega no puede alterar manualmente stock ni precio.
+                    if 'precio' in attrs and attrs['precio'] != self.instance.precio:
+                        raise serializers.ValidationError({
+                            "precio": "Solo Administración puede modificar el precio manualmente. El precio se actualiza al confirmar la recepción de una compra."
+                        })
+                    if 'stock_disponible' in attrs and attrs['stock_disponible'] != self.instance.stock_disponible:
+                        raise serializers.ValidationError({
+                            "stock_disponible": "No puede editar el stock disponible manualmente. Use Solicitudes, Despachos, Mermas o Devoluciones."
+                        })
+                    if 'stock_comprometido' in attrs and attrs['stock_comprometido'] != self.instance.stock_comprometido:
+                        raise serializers.ValidationError({
+                            "stock_comprometido": "Solo Administración puede ajustar el stock comprometido desde el catálogo."
+                        })
+
+            elif rol_usuario == Rol.FINANZAS and not self.instance:
+                # Si Finanzas registra un material nuevo al digitalizar una factura, su stock físico debe iniciar en 0.
+                if (attrs.get('stock_disponible') or 0) != 0 or (attrs.get('stock_comprometido') or 0) != 0:
                     raise serializers.ValidationError({
-                        "precio": "Solo Administración puede modificar el precio manualmente. El precio se actualiza al confirmar la recepción de una compra."
-                    })
-                if 'stock_disponible' in attrs and attrs['stock_disponible'] != self.instance.stock_disponible:
-                    raise serializers.ValidationError({
-                        "stock_disponible": "No puede editar el stock disponible manualmente. Use Solicitudes, Despachos, Mermas o Devoluciones."
-                    })
-                if 'stock_comprometido' in attrs and attrs['stock_comprometido'] != self.instance.stock_comprometido:
-                    raise serializers.ValidationError({
-                        "stock_comprometido": "Solo Administración puede ajustar el stock comprometido desde el catálogo."
+                        "stock_disponible": "El stock inicial debe ser 0 hasta que Bodega confirme la recepción física."
                     })
                 
         return attrs

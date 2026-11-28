@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ClipboardList, Plus, Search, CheckCircle2, XCircle, PackageCheck, Truck, Clock, Calculator, AlertCircle } from "lucide-react";
-import { obtenerSolicitudes, crearSolicitud, aprobarCompraSolicitud, rechazarSolicitud, confirmarRecepcionSolicitud, obtenerArticulos, obtenerProveedores } from "../services_api/inventarioService";
+import { ClipboardList, Plus, Search, CheckCircle2, XCircle, PackageCheck, Truck, Clock, Calculator, AlertCircle, Sparkles, Loader2, Eye, Receipt, X } from "lucide-react";
+import { obtenerSolicitudes, crearSolicitud, aprobarCompraSolicitud, rechazarSolicitud, confirmarRecepcionSolicitud, obtenerArticulos, obtenerProveedores, obtenerCategorias, obtenerUnidades, digitalizarDocumento } from "../services_api/inventarioService";
 import { obtenerUsuarioActual } from "../services_api/authService";
 import { formatearRutVisual } from './GestionUsuariosView';
+import ModalSelectorMotorIA from "../components/ModalSelectorMotorIA";
+import ModalRevisionIA from "../components/ModalRevisionIA";
+import { optimizarImagenParaIA, obtenerUrlMedia } from "../utils/imagenIA";
 import '../styles/SolicitudesView.css';
 
 // Devuelve la fecha local.
@@ -23,11 +26,21 @@ export default function SolicitudesView({ usuario }) {
     const [solicitudes, setSolicitudes] = useState([]);
     const [articulos, setArticulos] = useState([]);
     const [proveedores, setProveedores] = useState([]);
+    const [categorias, setCategorias] = useState([]);
+    const [unidades, setUnidades] = useState([]);
     const [cargando, setCargando] = useState(true);
     const [busqueda, setBusqueda] = useState('');
     const [filtroEstado, setfiltroEstado] = useState('Todas');
     const [mensaje, setMensaje] = useState('');
     const [error, setError] = useState('');
+
+    // Estados de Digitalización IA dentro de Solicitudes
+    const [cargandoIA, setCargandoIA] = useState(false);
+    const [modalMotorIAAbierto, setModalMotorIAAbierto] = useState(false);
+    const [modalRevisionIAAbierto, setModalRevisionIAAbierto] = useState(false);
+    const [datosIA, setDatosIA] = useState(null);
+    const [imagenIA, setImagenIA] = useState('');
+    const [modalRespaldoSol, setModalRespaldoSol] = useState(null);
 
     // Estado del modal (Nueva Solicitud).
     const [modalCrearAbierto, setModalCrearAbierto] = useState(false);
@@ -45,10 +58,12 @@ export default function SolicitudesView({ usuario }) {
         fecha_ingreso: obtenerFechaHoyISO(),
         cantidad: 1,
         precio_unitario: 1000,
+        descuento_porcentaje: 0,
         descuento_1: 0,
         descuento_2: 0,
         descuento_3: 0,
         observacion_finanzas: '',
+        imagen_respaldo: '',
     });
 
     // Estado del modal (Rechazar Solicitud).
@@ -70,13 +85,17 @@ export default function SolicitudesView({ usuario }) {
         try {
             const peticiones = [
                 obtenerSolicitudes(),
-                obtenerArticulos(), 
+                obtenerArticulos(),
                 puedeGestionarCompra ? obtenerProveedores() : Promise.resolve({ data: [] }),
+                obtenerCategorias().catch(() => ({ data: [] })),
+                obtenerUnidades().catch(() => ({ data: [] })),
             ];
-            const [resSol, resArt, resProv] = await Promise.all(peticiones);
+            const [resSol, resArt, resProv, resCat, resUni] = await Promise.all(peticiones);
             setSolicitudes(resSol.data || []);
             setArticulos(resArt.data || []);
             setProveedores(resProv.data || []);
+            setCategorias(resCat.data || []);
+            setUnidades(resUni.data || []);
         } catch {
             setError('No se pudo cargar el listado de solicitudes de reposición.');
         } finally {
@@ -174,16 +193,88 @@ export default function SolicitudesView({ usuario }) {
             fecha_ingreso: obtenerFechaHoyISO(),
             cantidad: Number(sol.cantidad_solicitada || 1),
             precio_unitario: Number(sol.precio_referencia) > 0 ? Number(sol.precio_referencia) : 1000,
+            descuento_porcentaje: 0,
             descuento_1: 0,
             descuento_2: 0,
             descuento_3: 0,
             observacion_finanzas: '',
+            imagen_respaldo: '',
         });
     };
 
-    // Cálculo visual previo de los 3 descuentos sucesivos e IVA (el cálculo oficial lo hace el servidor).
+    // Digitaliza una factura o guía con IA para precargar los campos de aprobación de compra.
+    const iniciarDigitalizacionSolicitud = async (file, motor) => {
+        if (!file) return;
+        setCargandoIA(true);
+        setError('');
+        try {
+            const b64 = await optimizarImagenParaIA(file);
+            setImagenIA(b64);
+            const resp = await digitalizarDocumento(b64, motor);
+            setDatosIA(resp.data);
+            setModalRevisionIAAbierto(true);
+        } catch (err) {
+            const msg = err.response?.data?.detail || err.message || 'No se pudo digitalizar el documento con IA.';
+            setError(msg);
+        } finally {
+            setCargandoIA(false);
+        }
+    };
+
+    // Aplica los datos confirmados desde ModalRevisionIA al formulario de aprobación de la solicitud.
+    const aplicarDatosIAAprobar = (datosConfirmados) => {
+        const provData = datosConfirmados.proveedor;
+        let idProvEncontrado = formAprobar.id_proveedor;
+
+        if (provData?.id_proveedor) {
+            idProvEncontrado = String(provData.id_proveedor);
+            setProveedores((prev) => {
+                if (!prev.some((p) => String(p.id_proveedor) === idProvEncontrado)) {
+                    return [provData, ...prev];
+                }
+                return prev;
+            });
+        } else if (provData?.rut) {
+            const rutLim = String(provData.rut).replace(/[^0-9kK]/g, '').toUpperCase();
+            const match = proveedores.find((p) => String(p.rut).replace(/[^0-9kK]/g, '').toUpperCase() === rutLim);
+            if (match) idProvEncontrado = String(match.id_proveedor);
+        }
+
+        const itemsDoc = datosConfirmados.items || [];
+        const artNombre = (solicitudAprobar?.articulo_nombre || '').toLowerCase();
+        const itemCoincidente =
+            itemsDoc.find((it) => String(it.id_articulo) === String(solicitudAprobar?.id_articulo)) ||
+            itemsDoc.find((it) => {
+                const d = (it.descripcion || '').toLowerCase();
+                return artNombre && (d.includes(artNombre) || artNombre.includes(d));
+            }) ||
+            itemsDoc[0];
+
+        const nroSoloDigitos = String(datosConfirmados.numero_documento || '').replace(/\D/g, '').slice(0, 10);
+
+        setFormAprobar((prev) => ({
+            ...prev,
+            id_proveedor: idProvEncontrado || prev.id_proveedor,
+            numero_documento: nroSoloDigitos || prev.numero_documento,
+            fecha_ingreso: datosConfirmados.fecha && /^\d{4}-\d{2}-\d{2}$/.test(datosConfirmados.fecha)
+                ? datosConfirmados.fecha
+                : prev.fecha_ingreso,
+            cantidad: itemCoincidente ? Number(itemCoincidente.cantidad) || prev.cantidad : prev.cantidad,
+            precio_unitario: itemCoincidente && Number(itemCoincidente.precio_unitario) > 0
+                ? Number(itemCoincidente.precio_unitario)
+                : prev.precio_unitario,
+            descuento_porcentaje: itemCoincidente ? Number(itemCoincidente.descuento_porcentaje) || 0 : 0,
+            imagen_respaldo: datosConfirmados.imagen_respaldo || imagenIA || '',
+        }));
+
+        setModalRevisionIAAbierto(false);
+        setDatosIA(null);
+    };
+
+    // Cálculo visual previo de descuento de línea, 3 descuentos sucesivos e IVA (el cálculo oficial lo hace el servidor).
     const bruto = Number(formAprobar.cantidad || 0) * Number(formAprobar.precio_unitario || 0);
-    const paso1 = bruto * (1 - Number(formAprobar.descuento_1 || 0) / 100);
+    const trasDescLinea = bruto * (1 - Number(formAprobar.descuento_porcentaje || 0) / 100);
+    const paso1 = trasDescLinea * (1 - Number(formAprobar.descuento_1 || 0) / 100);
     const paso2 = paso1 * (1 - Number(formAprobar.descuento_2 || 0) / 100);
     const netoEstimado = Math.round(paso2 * (1 - Number(formAprobar.descuento_3 || 0) / 100));
     const ivaEstimado = Math.round(netoEstimado * 0.19);
@@ -203,10 +294,12 @@ export default function SolicitudesView({ usuario }) {
                 fecha_ingreso: formAprobar.fecha_ingreso,
                 cantidad: Number(formAprobar.cantidad),
                 precio_unitario: Number(formAprobar.precio_unitario),
+                descuento_porcentaje: Number(formAprobar.descuento_porcentaje || 0),
                 descuento_1: Number(formAprobar.descuento_1 || 0),
                 descuento_2: Number(formAprobar.descuento_2 || 0),
                 descuento_3: Number(formAprobar.descuento_3 || 0),
                 observacion_finanzas: formAprobar.observacion_finanzas.trim(),
+                imagen_respaldo: formAprobar.imagen_respaldo || '',
             });
             setSolicitudAprobar(null);
             setMensaje(
@@ -323,12 +416,26 @@ export default function SolicitudesView({ usuario }) {
                         </p>
                     </div>
 
-                    {puedeSolicitar && (
-                        <button type="button" onClick={abrirModalCrear} className="solicitudes-btn-add">
-                            <Plus size={16} />
-                            <span>Nueva Solicitud</span>
-                        </button>
-                    )}
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                        {puedeGestionarCompra && (
+                            <button
+                                type="button"
+                                onClick={() => navigate('/entidades', { state: { pestana: 'facturas' } })}
+                                className="solicitudes-btn-add"
+                                style={{ background: '#047857' }}
+                                title="Registrar una factura con múltiples materiales y digitalización IA"
+                            >
+                                <Sparkles size={16} />
+                                <span>Facturar Varios Materiales (IA)</span>
+                            </button>
+                        )}
+                        {puedeSolicitar && (
+                            <button type="button" onClick={abrirModalCrear} className="solicitudes-btn-add">
+                                <Plus size={16} />
+                                <span>Nueva Solicitud</span>
+                            </button>
+                        )}
+                    </div>
                 </div>
 
                 {/* Avisos inteligentes según el cargo conectado */}
@@ -455,6 +562,30 @@ export default function SolicitudesView({ usuario }) {
                                                             <div className="solicitud-price">
                                                                 Total: ${Number(sol.factura_total).toLocaleString('es-CL')}
                                                             </div>
+                                                        )}
+                                                        {sol.factura_imagen_respaldo && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setModalRespaldoSol(sol)}
+                                                                style={{
+                                                                    marginTop: '4px',
+                                                                    background: '#ecfdf5',
+                                                                    border: '1px solid #a7f3d0',
+                                                                    color: '#065f46',
+                                                                    borderRadius: '6px',
+                                                                    padding: '3px 8px',
+                                                                    fontSize: '11px',
+                                                                    fontWeight: 700,
+                                                                    cursor: 'pointer',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '4px',
+                                                                }}
+                                                                title="Ver documento físico escaneado para validar cantidades"
+                                                            >
+                                                                <Eye size={12} />
+                                                                <span>Ver Respaldo</span>
+                                                            </button>
                                                         )}
                                                     </div>
                                                 ) : sol.estado === 'Rechazada' ? (
@@ -647,15 +778,44 @@ export default function SolicitudesView({ usuario }) {
 
                             <form onSubmit={enviarAprobacionCompra} className="solicitudes-modal-form">
                                 {error && <div className="alerta-error">{error}</div>}
-                                <div className="solicitudes-resumen-box">
+                                <div className="solicitudes-resumen-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                                     <div>
-                                        <strong>Material:</strong> {solicitudAprobar.articulo_nombre} ({solicitudAprobar.unidad_nombre})
+                                        <div>
+                                            <strong>Material:</strong> {solicitudAprobar.articulo_nombre} ({solicitudAprobar.unidad_nombre})
+                                        </div>
+                                        <div>
+                                            <strong>Solicitado por:</strong> {solicitudAprobar.solicitado_por_nombre} | {' '}
+                                            <strong>Stock actual:</strong> {solicitudAprobar.stock_actual}
+                                        </div>
                                     </div>
-                                    <div>
-                                        <strong>Solicitado por:</strong> {solicitudAprobar.solicitado_por_nombre} | {' '}
-                                        <strong>Stock actual:</strong> {solicitudAprobar.stock_actual}
-                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setModalMotorIAAbierto(true)}
+                                        disabled={cargandoIA}
+                                        style={{
+                                            background: cargandoIA ? '#94a3b8' : '#047857',
+                                            color: '#ffffff',
+                                            border: 'none',
+                                            borderRadius: '8px',
+                                            padding: '8px 12px',
+                                            fontSize: '12px',
+                                            fontWeight: 700,
+                                            cursor: cargandoIA ? 'not-allowed' : 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                        }}
+                                        title="Escanear factura o guía para autocompletar los datos"
+                                    >
+                                        {cargandoIA ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                                        <span>{cargandoIA ? 'Analizando...' : 'Digitalizar Factura con IA'}</span>
+                                    </button>
                                 </div>
+                                {formAprobar.imagen_respaldo && (
+                                    <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', padding: '6px 10px', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}>
+                                        ✓ Respaldo visual de factura adjuntado correctamente desde IA.
+                                    </div>
+                                )}
 
                                 <div className="solicitudes-form-grid">
                                     <div className="solicitudes-field full-width">
@@ -898,6 +1058,57 @@ export default function SolicitudesView({ usuario }) {
                                     </button>
                                 </div>
                             </form>
+                        </div>
+                    </div>
+                )}
+                {/* MODALES DE DIGITALIZACIÓN IA Y RESPALDO VISUAL */}
+                <ModalSelectorMotorIA
+                    isOpen={modalMotorIAAbierto}
+                    onClose={() => setModalMotorIAAbierto(false)}
+                    onSeleccionarArchivoYMotor={iniciarDigitalizacionSolicitud}
+                />
+
+                {modalRevisionIAAbierto && datosIA && (
+                    <ModalRevisionIA
+                        datos={datosIA}
+                        imagenSrc={imagenIA}
+                        articulosDisponibles={articulos}
+                        categoriasDisponibles={categorias}
+                        unidadesDisponibles={unidades}
+                        textoBotonConfirmar="Aplicar Datos a la Solicitud"
+                        onConfirmar={aplicarDatosIAAprobar}
+                        onCerrar={() => {
+                            setModalRevisionIAAbierto(false);
+                            setDatosIA(null);
+                        }}
+                        onProveedorCreado={(nuevo) => {
+                            setProveedores((prev) => [nuevo, ...prev]);
+                        }}
+                        onArticuloCreado={(nuevoArt) => {
+                            setArticulos((prev) => [nuevoArt, ...prev]);
+                        }}
+                    />
+                )}
+
+                {modalRespaldoSol && modalRespaldoSol.factura_imagen_respaldo && (
+                    <div className="solicitudes-modal-overlay" style={{ zIndex: 1150 }}>
+                        <div className="solicitudes-modal-card large" style={{ overflow: 'hidden' }}>
+                            <div className="solicitudes-modal-header" style={{ background: '#047857', color: '#ffffff' }}>
+                                <div className="solicitudes-modal-title">
+                                    <Receipt size={18} />
+                                    <span>Respaldo Físico - FAC-{modalRespaldoSol.factura_numero} ({modalRespaldoSol.codigo_solicitud})</span>
+                                </div>
+                                <button type="button" onClick={() => setModalRespaldoSol(null)} className="solicitudes-modal-close">
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <div style={{ padding: '16px', background: '#0f172a', textAlign: 'center', maxHeight: '75vh', overflowY: 'auto' }}>
+                                <img
+                                    src={obtenerUrlMedia(modalRespaldoSol.factura_imagen_respaldo)}
+                                    alt={`Respaldo FAC-${modalRespaldoSol.factura_numero}`}
+                                    style={{ maxWidth: '100%', maxHeight: '68vh', objectFit: 'contain', borderRadius: '8px' }}
+                                />
+                            </div>
                         </div>
                     </div>
                 )}
