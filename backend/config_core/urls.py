@@ -11,7 +11,7 @@ from rest_framework_simplejwt.views import TokenRefreshView, TokenBlacklistView
 from usuarios_rbac.views import LoginView, UsuarioViewSet, RolViewSet
 from catalogo_inventario.views import CategoriaViewSet, UnidadMedidaViewSet, ArticuloViewSet
 from compras_entidades.views import ClienteViewSet, ProveedorViewSet, FacturaViewSet, SolicitudReposicionViewSet
-from compras_entidades.views_digitalizacion import DigitalizarDocumentoView
+from compras_entidades.views_digitalizacion import DigitalizarDocumentoView, DigitalizarMaterialView
 from cardex_auditoria.views import CardexViewSet
 from obras_despachos.views import ObraViewSet, TipoServicioViewSet
 
@@ -52,6 +52,7 @@ urlpatterns = [
 
     # Endpoint de Digitalización Inteligente de Guías y Facturas mediante IA local (Ollama) o Gemini
     path('api/digitalizacion/analizar/', DigitalizarDocumentoView.as_view(), name='digitalizar_documento'),
+    path('api/digitalizacion/analizar-material/', DigitalizarMaterialView.as_view(), name='digitalizar_material'),
 
     # Todas las rutas de los módulos del sistema bajo el prefijo /api/.
     path('api/', include(router.urls)),

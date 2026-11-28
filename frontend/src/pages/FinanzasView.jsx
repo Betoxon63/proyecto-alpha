@@ -290,7 +290,7 @@ export default function FinanzasView() {
                                                     title="Ver foto o escaneo del documento físico"
                                                 >
                                                     <Eye size={12} />
-                                                    <span>Ver Guía</span>
+                                                    <span>Ver Documento</span>
                                                 </button>
                                             ) : (
                                                 <span style={{ color: '#94a3b8', fontSize: '11.5px' }}>Manual</span>

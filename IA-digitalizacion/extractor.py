@@ -100,6 +100,36 @@ REGLAS DE CALIBRACIÓN Y EXACTITUD ESTRICTAS:
    - Responde EXCLUSIVAMENTE con el objeto JSON válido, sin preámbulos, explicaciones ni caracteres fuera del bloque JSON."""
 
 
+PROMPT_EXTRACCION_MATERIAL = """Eres un asistente experto en catalogación de materiales de construcción, ferretería e insumos agroindustriales para bodega en Chile.
+Examina la imagen (etiqueta de producto, código de barras, envase, ficha técnica, lista o guía/factura) y extrae ÚNICAMENTE la ficha técnica de cada material detectado, SIN stock ni precios, en formato JSON estricto con esta estructura:
+{
+  "materiales": [
+    {
+      "codigo_barra": "Solo dígitos del código de barras EAN/UPC si es visible, o cadena vacía '' si no hay código numérico",
+      "nombre": "Nombre técnico limpio y claro del material (entre 3 y 100 caracteres, usar 'pulg' en vez de comillas)",
+      "categoria_sugerida": "Exactamente una de las categorías entregadas",
+      "unidad_sugerida": "Exactamente una de las unidades entregadas",
+      "ubicacion_sugerida": "Ubicación física si aparece, o 'Bodega Central'",
+      "stock_minimo_sugerido": 5
+    }
+  ]
+}
+
+CATEGORÍAS OFICIALES DISPONIBLES:
+__CATEGORIAS__
+
+UNIDADES DE MEDIDA OFICIALES DISPONIBLES:
+__UNIDADES__
+
+REGLAS ESTRICTAS:
+1. NO extraigas precios, costos, descuentos, totales, stock disponible ni stock comprometido.
+2. Si la imagen muestra un solo producto o etiqueta, devuelve una lista "materiales" con 1 elemento. Si muestra una lista, guía o tabla con varios materiales, devuélvelos todos.
+3. El campo "codigo_barra" debe contener únicamente dígitos numéricos si hay un código de barras legible (si es alfanumérico o no visible, devuelve "").
+4. En "categoria_sugerida" y "unidad_sugerida" elige EXCLUSIVAMENTE un nombre exacto de las listas oficiales entregadas arriba; nunca inventes categorías ni unidades nuevas.
+5. Si hay medidas en pulgadas (ej: 3" o 1/2"), reemplázalas por 'pulg' (ej: 'Tubo de cobre 1/2 pulg').
+6. Responde EXCLUSIVAMENTE con el objeto JSON válido, sin texto adicional ni bloques fuera del JSON."""
+
+
 def limpiar_rut(rut_str: str) -> str:
     """Limpia el RUT dejando solo dígitos y K mayúscula sin puntos ni guión."""
     if not rut_str:
@@ -244,7 +274,7 @@ class ExtractorDocumentos:
             
         return {"existe": False, "proveedor": None}
 
-    def _procesar_con_gemini(self, jpeg_b64: str) -> dict:
+    def _procesar_con_gemini(self, jpeg_b64: str, prompt: str = PROMPT_EXTRACCION) -> dict:
         """Envía la imagen a Google Gemini mediante la Interactions API oficial."""
         url = f"{GEMINI_API_URL}?key={self.gemini_key}"
         
@@ -260,7 +290,7 @@ class ExtractorDocumentos:
             payload = {
                 "model": modelo,
                 "input": [
-                    {"type": "text", "text": PROMPT_EXTRACCION},
+                    {"type": "text", "text": prompt},
                     {
                         "type": "image",
                         "data": jpeg_b64,
@@ -313,14 +343,14 @@ class ExtractorDocumentos:
 
         raise Exception(f"No fue posible completar la digitalización con Google Gemini: {ultimo_error}")
 
-    def _procesar_con_ollama(self, jpeg_b64: str) -> dict:
+    def _procesar_con_ollama(self, jpeg_b64: str, prompt: str = PROMPT_EXTRACCION) -> dict:
         """Envía la imagen al servidor local Ollama (qwen2.5vl:3b)."""
         payload = {
             "model": OLLAMA_MODEL,
             "messages": [
                 {
                     "role": "user",
-                    "content": PROMPT_EXTRACCION,
+                    "content": prompt,
                     "images": [jpeg_b64]
                 }
             ],
@@ -351,6 +381,99 @@ class ExtractorDocumentos:
         datos["motor_ia"] = f"Ollama Local ({OLLAMA_MODEL})"
         return datos
 
+    def _ejecutar_con_motor(self, jpeg_b64: str, motor_preferido: str = "auto", prompt: str = PROMPT_EXTRACCION) -> dict:
+        """Ejecuta el análisis visual en Gemini, Ollama local o modo automático con respaldo."""
+        motor_modo = str(motor_preferido or "auto").strip().lower()
+        datos = None
+        errores = []
+
+        if motor_modo in ["local", "ollama"]:
+            try:
+                return self._procesar_con_ollama(jpeg_b64, prompt=prompt)
+            except Exception as e_ollama:
+                raise Exception(f"Error procesando con Ollama Local: {e_ollama}")
+
+        if motor_modo in ["gemini", "api", "cloud"]:
+            if not self.gemini_key:
+                raise Exception("No se ha configurado la API Key de Google Gemini en el servidor (GEMINI_API_KEY).")
+            try:
+                return self._procesar_con_gemini(jpeg_b64, prompt=prompt)
+            except Exception as e_gemini:
+                raise Exception(f"Error procesando con Google Gemini: {e_gemini}")
+
+        if self.gemini_key:
+            try:
+                datos = self._procesar_con_gemini(jpeg_b64, prompt=prompt)
+            except Exception as e_gemini:
+                errores.append(f"Gemini: {e_gemini}")
+                print(f"[Aviso] Falló Google Gemini, conmutando a Ollama Local... Detalle: {e_gemini}")
+
+        if not datos:
+            try:
+                datos = self._procesar_con_ollama(jpeg_b64, prompt=prompt)
+            except Exception as e_ollama:
+                errores.append(f"Ollama: {e_ollama}")
+                msg_error = " | ".join(errores)
+                raise Exception(f"No se pudo procesar el documento con ningún motor de IA. Detalles: {msg_error}")
+
+        return datos
+
+    def procesar_material_base64(
+        self,
+        imagen_b64: str,
+        motor_preferido: str = "auto",
+        categorias_disponibles=None,
+        unidades_disponibles=None,
+    ) -> dict:
+        """
+        Extrae únicamente fichas técnicas de materiales (etiquetas, códigos de barras,
+        fichas técnicas o guías) ajustándose a las categorías y unidades reales del catálogo.
+        """
+        raw_bytes = base64.b64decode(imagen_b64)
+        jpeg_b64 = normalizar_imagen_bytes(raw_bytes)
+
+        cats_txt = ", ".join(str(c) for c in (categorias_disponibles or []) if str(c).strip()) or "General"
+        unis_txt = ", ".join(str(u) for u in (unidades_disponibles or []) if str(u).strip()) or "UN"
+
+        prompt_mat = (
+            PROMPT_EXTRACCION_MATERIAL
+            .replace("__CATEGORIAS__", cats_txt)
+            .replace("__UNIDADES__", unis_txt)
+        )
+
+        datos = self._ejecutar_con_motor(jpeg_b64, motor_preferido=motor_preferido, prompt=prompt_mat)
+
+        # Normalizar distintas variantes de estructura JSON si el modelo devuelve 'items' o un objeto plano
+        materiales_raw = datos.get("materiales")
+        if not isinstance(materiales_raw, list):
+            if isinstance(datos.get("items"), list):
+                materiales_raw = datos["items"]
+            elif datos.get("nombre") or datos.get("descripcion"):
+                materiales_raw = [datos]
+            else:
+                materiales_raw = []
+
+        materiales_norm = []
+        for mat in materiales_raw:
+            if not isinstance(mat, dict):
+                continue
+            nombre_mat = str(mat.get("nombre") or mat.get("descripcion") or "").strip()
+            if not nombre_mat:
+                continue
+            materiales_norm.append({
+                "codigo_barra": re.sub(r'\D', '', str(mat.get("codigo_barra") or mat.get("codigo") or "")),
+                "nombre": nombre_mat,
+                "categoria_sugerida": str(mat.get("categoria_sugerida") or mat.get("categoria") or "").strip(),
+                "unidad_sugerida": str(mat.get("unidad_sugerida") or mat.get("unidad_medida") or mat.get("unidad") or "").strip(),
+                "ubicacion_sugerida": str(mat.get("ubicacion_sugerida") or mat.get("ubicacion") or "Bodega Central").strip(),
+                "stock_minimo_sugerido": mat.get("stock_minimo_sugerido", 5),
+            })
+
+        return {
+            "motor_ia": datos.get("motor_ia", motor_preferido),
+            "materiales": materiales_norm,
+        }
+
     def procesar_imagen_base64(self, imagen_b64: str, motor_preferido: str = "auto") -> dict:
         """
         Decodifica, normaliza y procesa el documento según el motor seleccionado.
@@ -363,43 +486,7 @@ class ExtractorDocumentos:
         """
         raw_bytes = base64.b64decode(imagen_b64)
         jpeg_b64 = normalizar_imagen_bytes(raw_bytes)
-
-        motor_modo = str(motor_preferido or "auto").strip().lower()
-        datos = None
-        errores = []
-
-        # 1. Modo Forzado Local (Ollama)
-        if motor_modo in ["local", "ollama"]:
-            try:
-                datos = self._procesar_con_ollama(jpeg_b64)
-            except Exception as e_ollama:
-                raise Exception(f"Error procesando con Ollama Local: {e_ollama}")
-
-        # 2. Modo Forzado Google Gemini
-        elif motor_modo in ["gemini", "api", "cloud"]:
-            if not self.gemini_key:
-                raise Exception("No se ha configurado la API Key de Google Gemini en el servidor (GEMINI_API_KEY).")
-            try:
-                datos = self._procesar_con_gemini(jpeg_b64)
-            except Exception as e_gemini:
-                raise Exception(f"Error procesando con Google Gemini: {e_gemini}")
-
-        # 3. Modo Automático (Híbrido: Gemini primero, respaldo en Ollama)
-        else:
-            if self.gemini_key:
-                try:
-                    datos = self._procesar_con_gemini(jpeg_b64)
-                except Exception as e_gemini:
-                    errores.append(f"Gemini: {e_gemini}")
-                    print(f"[Aviso] Falló Google Gemini, conmutando a Ollama Local... Detalle: {e_gemini}")
-
-            if not datos:
-                try:
-                    datos = self._procesar_con_ollama(jpeg_b64)
-                except Exception as e_ollama:
-                    errores.append(f"Ollama: {e_ollama}")
-                    msg_error = " | ".join(errores)
-                    raise Exception(f"No se pudo procesar el documento con ningún motor de IA. Detalles: {msg_error}")
+        datos = self._ejecutar_con_motor(jpeg_b64, motor_preferido=motor_preferido, prompt=PROMPT_EXTRACCION)
 
         # Normalización post-extracción para moneda chilena (CLP) y reconciliación matemática
         for item in datos.get("items", []):

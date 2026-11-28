@@ -618,3 +618,39 @@
     border-radius: 6px;
     padding: 4px;
 }
+
+/* Bloque IA dentro del modal de Catálogo */
+[data-theme='dark'] .catalogo-ia-box {
+    background-color: #0d2f23;
+    border-color: #166534;
+}
+
+[data-theme='dark'] .catalogo-ia-box-info strong {
+    color: #86efac;
+}
+
+[data-theme='dark'] .catalogo-ia-box-info span {
+    color: #bbf7d0;
+}
+
+[data-theme='dark'] .catalogo-ia-status {
+    background-color: #0d2f23;
+    border-color: #15803d;
+    color: #86efac;
+}
+
+[data-theme='dark'] .catalogo-ia-warning {
+    background-color: #451a03;
+    border-color: #92400e;
+    color: #fde68a;
+}
+
+[data-theme='dark'] .catalogo-ia-hint {
+    color: #4ade80;
+}
+
+[data-theme='dark'] .catalogo-doc-box {
+    background-color: #162235;
+    border-color: #334155;
+    color: var(--color-texto);
+}

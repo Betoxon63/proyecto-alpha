@@ -26,70 +26,8 @@ import {
 } from 'lucide-react';
 import { formatearRutVisual, limpiarRutParaGuardar } from '../pages/GestionUsuariosView';
 import { crearProveedor, obtenerCategorias, obtenerUnidades, crearArticulo } from '../services_api/inventarioService';
+import { sanitizarTextoCatalogo, inferirCategoriaId, inferirUnidadId, normalizarFechaISO } from '../utils/imagenIA';
 import '../styles/ComprasView.css';
-
-// Deduce la categoría adecuada a partir de palabras clave en la descripción del material
-const inferirCategoriaId = (descripcion, cats) => {
-    if (!cats || cats.length === 0) return '';
-    const desc = (descripcion || '').toLowerCase();
-    if (/cemento|árido|arido|hormig|yeso|cal\b/i.test(desc)) {
-        const c = cats.find(x => /cemento|árido|arido|básico/i.test(x.nombre));
-        if (c) return c.id_categoria;
-    }
-    if (/fierro|acero|barra|estriad/i.test(desc)) {
-        const c = cats.find(x => /acero|fierro/i.test(x.nombre));
-        if (c) return c.id_categoria;
-    }
-    if (/malla|acma|alambre/i.test(desc)) {
-        const c = cats.find(x => /malla|estructura/i.test(x.nombre));
-        if (c) return c.id_categoria;
-    }
-    if (/placa|osb|madera|pino|terciado|viga/i.test(desc)) {
-        const c = cats.find(x => /madera|tablero/i.test(x.nombre));
-        if (c) return c.id_categoria;
-    }
-    if (/clavo|tornillo|perno|fijaci|ferreter/i.test(desc)) {
-        const c = cats.find(x => /fijaci|ferreter/i.test(x.nombre));
-        if (c) return c.id_categoria;
-    }
-    if (/pintura|esmalte|brocha|rodillo|terminaci/i.test(desc)) {
-        const c = cats.find(x => /terminaci|pintura/i.test(x.nombre));
-        if (c) return c.id_categoria;
-    }
-    const cBasico = cats.find(x => /básico|general/i.test(x.nombre));
-    return cBasico ? cBasico.id_categoria : cats[0].id_categoria;
-};
-
-// Deduce la unidad de medida según el texto de unidad del documento
-const inferirUnidadId = (unidadTexto, unis) => {
-    if (!unis || unis.length === 0) return 1;
-    const uNorm = String(unidadTexto || '').toUpperCase().trim();
-    const uMatch = unis.find(u => u.nombre.toUpperCase() === uNorm || uNorm.includes(u.nombre.toUpperCase()));
-    if (uMatch) return uMatch.id_unidad_medida;
-    const uUn = unis.find(u => u.nombre.toUpperCase() === 'UN');
-    return uUn ? uUn.id_unidad_medida : unis[0].id_unidad_medida;
-};
-
-// Limpia caracteres fuera de la lista permitida por validar_texto del backend.
-const sanitizarTextoCatalogo = (texto) => {
-    const base = String(texto || '')
-        .replace(/×/g, 'x')
-        .replace(/%/g, ' pct')
-        .replace(/;/g, ',')
-        .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s\-\.\,\/\_\(\)\°\"\'\#\&\|\:]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    return base.length >= 3 ? base.slice(0, 100) : 'Material Digitalizado';
-};
-
-// Convierte fechas DD/MM/YYYY o DD-MM-YYYY a YYYY-MM-DD para inputs de fecha.
-const normalizarFechaISO = (fechaTxt) => {
-    const s = String(fechaTxt || '').trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const m = s.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
-    if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-    return s;
-};
 
 export default function ModalRevisionIA({
     datos,                      // Objeto JSON extraído (proveedor, documento, items, totales)
@@ -152,7 +90,11 @@ export default function ModalRevisionIA({
     const mapearItemsIniciales = () => {
         return (datos?.items || []).map((it, idx) => {
             const descLimpia = (it.descripcion || '').toLowerCase().trim();
-            const coincidente = articulosDisponibles.find(a => {
+            const coincidenteBackend =
+                it.existe_db && it.id_articulo
+                    ? articulosDisponibles.find((a) => String(a.id_articulo || a.id) === String(it.id_articulo))
+                    : null;
+            const coincidente = coincidenteBackend || articulosDisponibles.find(a => {
                 const n = (a.nombre || '').toLowerCase().trim();
                 return n === descLimpia || (n.length > 5 && (descLimpia.includes(n) || n.includes(descLimpia)));
             });
@@ -192,7 +134,7 @@ export default function ModalRevisionIA({
     // Lista interactiva de materiales extraídos del documento
     const [items, setItems] = useState(mapearItemsIniciales());
 
-    // Sincronizar categorías si se cargaron asincrónicamente
+    // Sincronizar categorías y unidades si se cargaron asincrónicamente
     useEffect(() => {
         if (categorias.length > 0) {
             setItems(prev => prev.map(it => {
@@ -203,6 +145,17 @@ export default function ModalRevisionIA({
             }));
         }
     }, [categorias]);
+
+    useEffect(() => {
+        if (unidades.length > 0) {
+            setItems(prev => prev.map(it => {
+                if (!it.id_unidad_medida || it.id_unidad_medida === '') {
+                    return { ...it, id_unidad_medida: inferirUnidadId(it.unidad_medida, unidades) };
+                }
+                return it;
+            }));
+        }
+    }, [unidades]);
 
     // Campos del documento (folio y fecha de emisión)
     const [numeroDocumento, setNumeroDocumento] = useState(datos?.documento?.numero_documento || '');
@@ -350,7 +303,13 @@ export default function ModalRevisionIA({
                     onProveedorCreado(nuevo);
                 }
             } catch (err) {
-                console.warn('Auto-registro de proveedor previo falló:', err);
+                const detalleProv = err?.response?.data
+                    ? Object.values(err.response.data).flat().join(' ')
+                    : err?.message || 'Error al registrar proveedor';
+                setErrorProv(detalleProv);
+                setErrorConfirmacion(`No se pudo registrar el proveedor "${provFinal.razon_social}": ${detalleProv}. Corrija el RUT o regístrelo manualmente.`);
+                setGuardandoProv(false);
+                return;
             } finally {
                 setGuardandoProv(false);
             }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Boxes, Search, Plus, Edit2, Trash2, Tag, Ruler, BarChart3, Lock, ShoppingCart, Download } from 'lucide-react';
-import { obtenerArticulos, crearArticulo, actualizarArticulo, eliminarArticulo, obtenerCategorias, obtenerUnidades, } from '../services_api/inventarioService';
+import { obtenerArticulos, crearArticulo, actualizarArticulo, eliminarArticulo, obtenerCategorias, obtenerUnidades } from '../services_api/inventarioService';
 import AlertaStock from "../components/AlertaStock";
 import ResumenBodegaView from "../components/ResumenBodegaView";
 import CategoriasView from "../components/CategoriasView";

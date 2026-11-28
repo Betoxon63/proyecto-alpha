@@ -49,6 +49,8 @@ export const confirmarRecepcionSolicitud = (id) =>
 // Se asigna un timeout de 180s (3 min) para dar margen suficiente a modelos locales en CPU/GPU
 export const digitalizarDocumento = (imagen_b64, motor = 'gemini') =>
     api.post('/digitalizacion/analizar/', { imagen_b64, motor }, { timeout: 180000 });
+export const digitalizarMaterial = (imagen_b64, motor = 'gemini') =>
+    api.post('/digitalizacion/analizar-material/', { imagen_b64, motor }, { timeout: 180000 });
 
 // Administración de cuentas de trabajadores y cargos disponibles.
 export const obtenerUsuarios = () => api.get('/usuarios/');

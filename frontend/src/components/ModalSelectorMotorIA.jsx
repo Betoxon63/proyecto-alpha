@@ -13,11 +13,14 @@
 
 import React, { useState, useRef } from 'react';
 import { Sparkles, Cloud, Cpu, Camera, Upload, X, Check, Zap, ShieldCheck } from 'lucide-react';
+import '../styles/ComprasView.css';
 
 export default function ModalSelectorMotorIA({
     isOpen,
     onClose,
-    onSeleccionarArchivoYMotor // (file, motor: 'gemini' | 'local')
+    onSeleccionarArchivoYMotor, // (file, motor: 'gemini' | 'local')
+    titulo = 'Digitalizar Documento con IA',
+    subtitulo = 'Selecciona el motor de procesamiento para tu documento'
 }) {
     const [motorSeleccionado, setMotorSeleccionado] = useState('gemini'); // 'gemini' | 'local'
     const inputCamaraRef = useRef(null);
@@ -35,7 +38,19 @@ export default function ModalSelectorMotorIA({
     };
 
     return (
-        <div className="compras-modal-overlay" style={{ zIndex: 1050 }}>
+        <div
+            className="compras-modal-overlay"
+            style={{
+                position: 'fixed',
+                inset: 0,
+                backgroundColor: 'rgba(15, 23, 42, 0.65)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 1050,
+                padding: '16px'
+            }}
+        >
             <div 
                 className="compras-modal-card" 
                 style={{ 
@@ -63,10 +78,10 @@ export default function ModalSelectorMotorIA({
                         </div>
                         <div>
                             <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
-                                Digitalizar Documento con IA
+                                {titulo}
                             </h3>
                             <p style={{ margin: '3px 0 0', fontSize: '13px', opacity: 0.9 }}>
-                                Selecciona el motor de procesamiento para tu documento
+                                {subtitulo}
                             </p>
                         </div>
                     </div>

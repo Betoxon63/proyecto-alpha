@@ -856,3 +856,122 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* Bloque asistente de autocompletado IA en modal de nuevo material */
+.catalogo-ia-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background-color: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+}
+
+.catalogo-ia-box-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 200px;
+}
+
+.catalogo-ia-box-info strong {
+    font-size: 12.5px;
+    color: #065f46;
+}
+
+.catalogo-ia-box-info span {
+    font-size: 11.5px;
+    color: #047857;
+    line-height: 1.35;
+}
+
+.catalogo-ia-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background-color: #047857;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+    white-space: nowrap;
+}
+
+.catalogo-ia-btn:hover:not(:disabled) {
+    background-color: #065f46;
+}
+
+.catalogo-ia-btn:disabled {
+    background-color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.catalogo-ia-status {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background-color: #f0fdf4;
+    border: 1px solid #86efac;
+    color: #166534;
+    border-radius: 8px;
+    padding: 9px 12px;
+    margin-bottom: 12px;
+    font-size: 12px;
+}
+
+.catalogo-ia-status-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+}
+
+.catalogo-ia-selector {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.catalogo-ia-selector label {
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.catalogo-ia-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    background-color: #fffbeb;
+    border: 1px solid #fcd34d;
+    color: #92400e;
+    border-radius: 8px;
+    padding: 9px 12px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.catalogo-ia-hint {
+    font-size: 11px;
+    color: #047857;
+    font-weight: 600;
+    margin-top: 2px;
+}
+
+.catalogo-doc-box {
+    margin-top: 14px;
+    background-color: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: 10px;
+    padding: 10px 12px;
+}

@@ -1,9 +1,5 @@
-import os
-import time
-import base64
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from django.conf import settings
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
 from rest_framework import viewsets, status, serializers
@@ -12,6 +8,7 @@ from rest_framework.response import Response
 
 from .models import Cliente, Proveedor, Factura, DetalleFactura, SolicitudReposicion
 from .serializers import ClienteSerializer, ProveedorSerializer, FacturaSerializer, SolicitudReposicionSerializer
+from config_core.media_utils import guardar_imagen_respaldo_instancia
 from usuarios_rbac.models import Rol
 from usuarios_rbac.permissions import PermisoClientes, PermisoProveedores, PermisoFacturas, PermisoSolicitudes, registrar_denegacion
 from usuarios_rbac.validators import validar_texto
@@ -64,30 +61,13 @@ def calcular_totales_factura(cantidad, precio_unitario, d1=0, d2=0, d3=0, descue
 
 # Persiste en disco la imagen de respaldo escaneada/adjunta de una factura si viene en base64.
 def guardar_imagen_respaldo_factura(factura, imagen_respaldo_data):
-    if not imagen_respaldo_data:
-        return
-    texto = str(imagen_respaldo_data).strip()
-    if not texto:
-        return
-    # Si ya es una ruta /media/... existente, conservarla directamente.
-    if texto.startswith('/media/') or texto.startswith('http://') or texto.startswith('https://'):
-        factura.imagen_respaldo = texto
-        factura.save(update_fields=['imagen_respaldo'])
-        return
-    try:
-        if "," in texto:
-            texto = texto.split(",", 1)[1]
-        img_bytes = base64.b64decode(texto)
-        dir_respaldos = os.path.join(settings.MEDIA_ROOT, 'facturas_respaldos')
-        os.makedirs(dir_respaldos, exist_ok=True)
-        nombre_archivo = f"respaldo_fac_{factura.numero_documento}_{int(time.time())}.jpg"
-        ruta_disco = os.path.join(dir_respaldos, nombre_archivo)
-        with open(ruta_disco, 'wb') as f_img:
-            f_img.write(img_bytes)
-        factura.imagen_respaldo = f"{settings.MEDIA_URL}facturas_respaldos/{nombre_archivo}"
-        factura.save(update_fields=['imagen_respaldo'])
-    except Exception as e_img:
-        print(f"[Aviso] No fue posible persistir la imagen de respaldo en disco: {e_img}")
+    guardar_imagen_respaldo_instancia(
+        factura,
+        imagen_respaldo_data,
+        'facturas_respaldos',
+        'respaldo_fac',
+        factura.numero_documento
+    )
 
 
 # Convierte un dato recibido a número entero sin que el servidor falle si llega texto inválido.

@@ -17,23 +17,15 @@
  * 4. Precarga Externa: Acepta 'datosPrecargadosIA' enviados desde la cabecera global de ComprasView.
  */
 
-import React, { useState, useEffect } from 'react';
-import { Receipt, Plus, Calculator, CheckCircle, Sparkles, Trash2, Eye, X, ClipboardList } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Receipt, Plus, Calculator, CheckCircle, Sparkles, Trash2, Eye, X, ClipboardList, Upload, FileText } from 'lucide-react';
 import { obtenerProveedores, obtenerArticulos, obtenerCategorias } from '../services_api/inventarioService';
 import { obtenerUsuarioActual } from '../services_api/authService';
 import { formatearRutVisual } from '../pages/GestionUsuariosView';
+import { normalizarFechaISO, optimizarImagenParaIA, obtenerUrlMedia } from '../utils/imagenIA';
 import '../styles/FacturasComprasView.css';
 
 const obtenerFechaHoyISO = () => new Date().toLocaleDateString('en-CA');
-
-const normalizarFechaISO = (fechaTexto) => {
-    if (!fechaTexto) return obtenerFechaHoyISO();
-    const limpio = String(fechaTexto).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(limpio)) return limpio;
-    const matchDMY = limpio.match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})$/);
-    if (matchDMY) return `${matchDMY[3]}-${matchDMY[2]}-${matchDMY[1]}`;
-    return obtenerFechaHoyISO();
-};
 
 export default function FacturasComprasView({
     usuario: usuarioProp = null,           // Usuario conectado para adaptar flujo Finanzas vs Admin
@@ -72,6 +64,16 @@ export default function FacturasComprasView({
     const [bannerIAPrecargado, setBannerIAPrecargado] = useState(null);
     const [imagenRespaldo, setImagenRespaldo] = useState('');
     const [modalRespaldoAbierto, setModalRespaldoAbierto] = useState(false);
+    const inputRespaldoManualRef = useRef(null);
+
+    // Permite adjuntar una imagen de factura manualmente sin usar el motor IA.
+    const handleAdjuntarRespaldoManual = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const b64 = await optimizarImagenParaIA(file);
+        if (b64) setImagenRespaldo(b64);
+        e.target.value = '';
+    };
 
     /**
      * Carga inicial o sincronización de proveedores, artículos y categorías desde la API
@@ -202,12 +204,13 @@ export default function FacturasComprasView({
             }
         }
 
-        // 2. Asignar número de folio y fecha de emisión
+        // 2. Asignar número de folio (solo dígitos) y fecha de emisión
         if (datosConfirmados.numero_documento) {
-            setNumeroFactura(String(datosConfirmados.numero_documento));
+            const folioLimpio = String(datosConfirmados.numero_documento).replace(/\D/g, '').slice(0, 10);
+            if (folioLimpio) setNumeroFactura(folioLimpio);
         }
         if (datosConfirmados.fecha) {
-            setFechaIngreso(normalizarFechaISO(datosConfirmados.fecha));
+            setFechaIngreso(normalizarFechaISO(datosConfirmados.fecha, obtenerFechaHoyISO()));
         }
 
         // 3. Asignar lista completa de materiales extraídos con sus descuentos
@@ -263,7 +266,13 @@ export default function FacturasComprasView({
             return;
         }
 
-        // Validar que cada ítem tenga artículo asignado y cantidad válida
+        const nroLimpio = String(numeroFactura).replace(/\D/g, '').slice(0, 10);
+        if (!nroLimpio || Number(nroLimpio) <= 0) {
+            setErrorMsg('Ingrese un número de factura válido (solo números positivos).');
+            return;
+        }
+
+        // Validar que cada ítem tenga artículo asignado, cantidad y precio válidos
         for (let i = 0; i < itemsFactura.length; i++) {
             const it = itemsFactura[i];
             const artObj = articulos.find((a) => String(a.id_articulo || a.id) === String(it.articuloId));
@@ -271,13 +280,21 @@ export default function FacturasComprasView({
                 setErrorMsg(`En la fila #${i + 1} debe seleccionar un material del catálogo.`);
                 return;
             }
-            if (Number(it.cantidad) <= 0) {
-                setErrorMsg(`En la fila #${i + 1} la cantidad debe ser mayor a cero.`);
+            if (Number(it.cantidad) <= 0 || Number(it.cantidad) > 1000000) {
+                setErrorMsg(`En la fila #${i + 1} la cantidad debe estar entre 1 y 1.000.000.`);
+                return;
+            }
+            if (Number(it.precioUnitario) <= 0 || Number(it.precioUnitario) > 999999999) {
+                setErrorMsg(`En la fila #${i + 1} el precio unitario debe ser mayor a $0.`);
+                return;
+            }
+            const descItem = Number(it.descuentoPorcentaje || 0);
+            if (descItem < 0 || descItem > 99) {
+                setErrorMsg(`En la fila #${i + 1} el descuento de línea debe estar entre 0% y 99%.`);
                 return;
             }
         }
 
-        const nroLimpio = String(numeroFactura).replace(/^FAC-/i, '').trim();
         const resumenDescuentos = [d1, d2, d3].filter((d) => Number(d) > 0).map((d) => `${d}%`).join(' + ');
         const textoMotivo = `Recepción Factura FAC-${nroLimpio} - ${provObj.razon_social}${resumenDescuentos ? ` (Desc. Global ${resumenDescuentos})` : ''}`;
 
@@ -474,8 +491,10 @@ export default function FacturasComprasView({
                                 <div style={{ display: 'flex', gap: '8px' }}>
                                     <input
                                         type="text"
+                                        inputMode="numeric"
+                                        maxLength={10}
                                         value={numeroFactura}
-                                        onChange={(e) => setNumeroFactura(e.target.value)}
+                                        onChange={(e) => setNumeroFactura(e.target.value.replace(/\D/g, '').slice(0, 10))}
                                         className="facturas-input"
                                         placeholder="Ej: 1203"
                                         required
@@ -616,8 +635,9 @@ export default function FacturasComprasView({
                                                         <input
                                                             type="number"
                                                             min="1"
+                                                            max="1000000"
                                                             value={it.cantidad}
-                                                            onChange={(e) => handleActualizarItem(idx, 'cantidad', e.target.value)}
+                                                            onChange={(e) => handleActualizarItem(idx, 'cantidad', e.target.value === '' ? '' : Number(e.target.value))}
                                                             style={{ width: '55px', padding: '5px', borderRadius: '4px', border: '1px solid #cbd5e1', textAlign: 'center', fontSize: '12px' }}
                                                             required
                                                         />
@@ -625,9 +645,10 @@ export default function FacturasComprasView({
                                                     <td style={{ padding: '8px 10px', textAlign: 'right' }}>
                                                         <input
                                                             type="number"
-                                                            min="0"
+                                                            min="1"
+                                                            max="999999999"
                                                             value={it.precioUnitario}
-                                                            onChange={(e) => handleActualizarItem(idx, 'precioUnitario', e.target.value)}
+                                                            onChange={(e) => handleActualizarItem(idx, 'precioUnitario', e.target.value === '' ? '' : Number(e.target.value))}
                                                             style={{ width: '75px', padding: '5px', borderRadius: '4px', border: '1px solid #cbd5e1', textAlign: 'right', fontSize: '12px' }}
                                                             required
                                                         />
@@ -638,8 +659,8 @@ export default function FacturasComprasView({
                                                             min="0"
                                                             max="99"
                                                             value={it.descuentoPorcentaje}
-                                                            onChange={(e) => handleActualizarItem(idx, 'descuentoPorcentaje', e.target.value)}
-                                                            style={{ width: '45px', padding: '5px', borderRadius: '4px', border: '1px solid #cbd5e1', textAlign: 'center', fontSize: '12px', background: it.descuentoPorcentaje > 0 ? '#fef3c7' : '#ffffff' }}
+                                                            onChange={(e) => handleActualizarItem(idx, 'descuentoPorcentaje', e.target.value === '' ? '' : Math.min(99, Math.max(0, Number(e.target.value))))}
+                                                            style={{ width: '45px', padding: '5px', borderRadius: '4px', border: '1px solid #cbd5e1', textAlign: 'center', fontSize: '12px', background: Number(it.descuentoPorcentaje) > 0 ? '#fef3c7' : '#ffffff' }}
                                                         />
                                                     </td>
                                                     <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
@@ -661,6 +682,97 @@ export default function FacturasComprasView({
                                     </tbody>
                                 </table>
                             </div>
+                        </div>
+
+                        <div className="facturas-info-box" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 700, fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    <FileText size={14} />
+                                    <span>Documento / Foto de Respaldo de Factura</span>
+                                </span>
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                    <input
+                                        type="file"
+                                        ref={inputRespaldoManualRef}
+                                        accept="image/*"
+                                        style={{ display: 'none' }}
+                                        onChange={handleAdjuntarRespaldoManual}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => inputRespaldoManualRef.current?.click()}
+                                        style={{
+                                            background: '#ffffff',
+                                            border: '1px solid #cbd5e1',
+                                            color: '#334155',
+                                            borderRadius: '6px',
+                                            padding: '4px 10px',
+                                            fontSize: '11.5px',
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '4px',
+                                        }}
+                                    >
+                                        <Upload size={12} />
+                                        <span>{imagenRespaldo ? 'Cambiar Documento' : 'Adjuntar Foto Factura'}</span>
+                                    </button>
+                                    {imagenRespaldo && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setModalRespaldoAbierto(true)}
+                                                style={{
+                                                    background: '#047857',
+                                                    border: 'none',
+                                                    color: '#ffffff',
+                                                    borderRadius: '6px',
+                                                    padding: '4px 10px',
+                                                    fontSize: '11.5px',
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '4px',
+                                                }}
+                                            >
+                                                <Eye size={12} />
+                                                <span>Ver Documento</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setImagenRespaldo('')}
+                                                style={{
+                                                    background: '#fef2f2',
+                                                    border: '1px solid #fecaca',
+                                                    color: '#b91c1c',
+                                                    borderRadius: '6px',
+                                                    padding: '4px 8px',
+                                                    fontSize: '11.5px',
+                                                    fontWeight: 600,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                Quitar
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+                            {imagenRespaldo && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                    <img
+                                        src={obtenerUrlMedia(imagenRespaldo)}
+                                        alt="Respaldo de factura adjunto"
+                                        onClick={() => setModalRespaldoAbierto(true)}
+                                        style={{ height: '64px', width: '86px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #cbd5e1', cursor: 'pointer', background: '#0f172a' }}
+                                    />
+                                    <span style={{ fontSize: '11.5px' }}>
+                                        Este documento quedará guardado y visible tanto en <strong>Finanzas</strong> como para el <strong>Bodeguero</strong> al recibir la entrega.
+                                    </span>
+                                </div>
+                            )}
                         </div>
 
                         <div className="facturas-info-box">
@@ -688,7 +800,7 @@ export default function FacturasComprasView({
                                         min="0"
                                         max="99"
                                         value={d1}
-                                        onChange={(e) => setD1(Number(e.target.value))}
+                                        onChange={(e) => setD1(e.target.value === '' ? '' : Math.min(99, Math.max(0, Number(e.target.value))))}
                                         className="facturas-discount-input"
                                     />
                                 </div>
@@ -700,7 +812,7 @@ export default function FacturasComprasView({
                                         min="0"
                                         max="99"
                                         value={d2}
-                                        onChange={(e) => setD2(Number(e.target.value))}
+                                        onChange={(e) => setD2(e.target.value === '' ? '' : Math.min(99, Math.max(0, Number(e.target.value))))}
                                         className="facturas-discount-input"
                                     />
                                 </div>
@@ -712,7 +824,7 @@ export default function FacturasComprasView({
                                         min="0"
                                         max="99"
                                         value={d3}
-                                        onChange={(e) => setD3(Number(e.target.value))}
+                                        onChange={(e) => setD3(e.target.value === '' ? '' : Math.min(99, Math.max(0, Number(e.target.value))))}
                                         className="facturas-discount-input"
                                     />
                                 </div>
@@ -779,7 +891,7 @@ export default function FacturasComprasView({
                         </div>
                         <div style={{ padding: '16px', overflowY: 'auto', flex: 1, textAlign: 'center', background: '#0f172a' }}>
                             <img 
-                                src={imagenRespaldo} 
+                                src={obtenerUrlMedia(imagenRespaldo)} 
                                 alt="Respaldo Físico" 
                                 style={{ maxWidth: '100%', maxHeight: '70vh', objectFit: 'contain', borderRadius: '8px', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.5)' }} 
                             />

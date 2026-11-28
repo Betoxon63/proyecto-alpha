@@ -1,10 +1,15 @@
-from django.test import TestCase
+import base64
+import tempfile
+from unittest.mock import patch
+from django.db import connection
+from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from usuarios_rbac.models import Rol, Usuario
 from catalogo_inventario.models import Categoria, UnidadMedida, Articulo
 from cardex_auditoria.models import MovimientoArticulo
+from compras_entidades import views_digitalizacion
 from .models import Proveedor, Factura, DetalleFactura, SolicitudReposicion
 
 
@@ -149,3 +154,155 @@ class FlujoFinanzasBodegaFacturasTests(TestCase):
                 id_tipo_movimiento__nombre='Entrada'
             ).exists()
         )
+
+
+class DigitalizarMaterialIATests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.rol_bodega, _ = Rol.objects.get_or_create(nombre=Rol.BODEGA)
+        self.rol_supervisor, _ = Rol.objects.get_or_create(nombre=Rol.SUPERVISOR)
+
+        self.bodega_user = Usuario.objects.create_user(
+            correo_electronico='bodega_ia@fyag.cl',
+            nombre='Bodega IA',
+            rut='33333333-3',
+            password='ClaveSegura2026!',
+            id_rol=self.rol_bodega,
+        )
+        self.supervisor_user = Usuario.objects.create_user(
+            correo_electronico='supervisor_ia@fyag.cl',
+            nombre='Supervisor IA',
+            rut='44444444-4',
+            password='ClaveSegura2026!',
+            id_rol=self.rol_supervisor,
+        )
+
+        self.cat_materiales = Categoria.objects.create(nombre='Materiales Básicos')
+        self.cat_fijaciones = Categoria.objects.create(nombre='Ferretería y Fijaciones')
+        self.uni_saco = UnidadMedida.objects.create(nombre='SACO')
+        self.uni_un = UnidadMedida.objects.create(nombre='UN')
+
+        self.art_existente = Articulo.objects.create(
+            codigo_barra=780123450001,
+            nombre='Cemento Polpaico 25 kg',
+            id_categoria=self.cat_materiales,
+            id_unidad_medida=self.uni_saco,
+            ubicacion='Pasillo 1',
+            stock_disponible=0,
+            stock_minimo=5,
+            stock_comprometido=0,
+            precio=0,
+        )
+
+    def test_bodega_digitaliza_material_con_stock_cero_y_catalogo_real(self):
+        self.client.force_authenticate(user=self.bodega_user)
+        salida_mock = {
+            'motor_ia': 'Google Gemini (gemini-3-flash-preview)',
+            'materiales': [
+                {
+                    'codigo_barra': '780999888777',
+                    'nombre': 'Tornillo Volcanita 6 × 1%; Galv',
+                    'categoria_sugerida': 'Ferretería y Fijaciones',
+                    'unidad_sugerida': 'unidad',
+                    'ubicacion_sugerida': 'Estante B2',
+                    'stock_minimo_sugerido': 25,
+                }
+            ],
+        }
+
+        with patch.object(
+            views_digitalizacion.ExtractorDocumentos,
+            'procesar_material_base64',
+            return_value=salida_mock,
+        ):
+            res = self.client.post(
+                '/api/digitalizacion/analizar-material/',
+                {'imagen_b64': 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', 'motor': 'gemini'},
+                format='json',
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        materiales = res.data['materiales']
+        self.assertEqual(len(materiales), 1)
+        mat = materiales[0]
+        self.assertEqual(mat['codigo_barra'], '780999888777')
+        self.assertFalse(mat['codigo_generado'])
+        self.assertNotIn('×', mat['nombre'])
+        self.assertNotIn(';', mat['nombre'])
+        self.assertEqual(mat['id_categoria'], self.cat_fijaciones.id_categoria)
+        self.assertEqual(mat['id_unidad_medida'], self.uni_un.id_unidad_medida)
+        self.assertEqual(mat['stock_minimo'], 25)
+        self.assertEqual(mat['stock_disponible'], 0)
+        self.assertEqual(mat['stock_comprometido'], 0)
+        self.assertEqual(mat['precio'], 0)
+        self.assertFalse(mat['existe_db'])
+
+    def test_bodega_detecta_duplicado_en_catalogo(self):
+        self.client.force_authenticate(user=self.bodega_user)
+        salida_mock = {
+            'motor_ia': 'Ollama Local (qwen2.5vl:3b)',
+            'materiales': [
+                {
+                    'codigo_barra': '780123450001',
+                    'nombre': 'Cemento Polpaico 25 kg',
+                    'categoria_sugerida': 'Materiales Básicos',
+                    'unidad_sugerida': 'bolsa',
+                    'ubicacion_sugerida': 'Pasillo 1',
+                    'stock_minimo_sugerido': 5,
+                }
+            ],
+        }
+
+        with patch.object(
+            views_digitalizacion.ExtractorDocumentos,
+            'procesar_material_base64',
+            return_value=salida_mock,
+        ):
+            res = self.client.post(
+                '/api/digitalizacion/analizar-material/',
+                {'imagen_b64': 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', 'motor': 'local'},
+                format='json',
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        mat = res.data['materiales'][0]
+        self.assertTrue(mat['existe_db'])
+        self.assertEqual(mat['id_articulo_existente'], self.art_existente.id_articulo)
+        self.assertEqual(mat['id_unidad_medida'], self.uni_saco.id_unidad_medida)
+        self.assertEqual(mat['stock_disponible'], 0)
+
+    def test_rbac_bloquea_supervisor_en_digitalizacion_material(self):
+        self.client.force_authenticate(user=self.supervisor_user)
+        res = self.client.post(
+            '/api/digitalizacion/analizar-material/',
+            {'imagen_b64': 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', 'motor': 'gemini'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_interruptor_maestro_ia_apagado_retorna_503(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS configuracion_sistema (
+                    clave VARCHAR(50) PRIMARY KEY,
+                    valor VARCHAR(255) NOT NULL,
+                    descripcion VARCHAR(255)
+                );
+                """
+            )
+            cursor.execute(
+                """
+                INSERT INTO configuracion_sistema (clave, valor, descripcion)
+                VALUES ('IA_DIGITALIZACION_ACTIVA', 'false', 'Prueba apagado')
+                ON CONFLICT (clave) DO UPDATE SET valor = EXCLUDED.valor;
+                """
+            )
+
+        self.client.force_authenticate(user=self.bodega_user)
+        res = self.client.post(
+            '/api/digitalizacion/analizar-material/',
+            {'imagen_b64': 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', 'motor': 'gemini'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)

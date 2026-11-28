@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ClipboardList, Plus, Search, CheckCircle2, XCircle, PackageCheck, Truck, Clock, Calculator, AlertCircle, Sparkles, Loader2, Eye, Receipt, X } from "lucide-react";
+import { ClipboardList, Plus, Search, CheckCircle2, XCircle, PackageCheck, Truck, Clock, Calculator, AlertCircle, Sparkles, Loader2, Eye, Receipt, X, Upload } from "lucide-react";
 import { obtenerSolicitudes, crearSolicitud, aprobarCompraSolicitud, rechazarSolicitud, confirmarRecepcionSolicitud, obtenerArticulos, obtenerProveedores, obtenerCategorias, obtenerUnidades, digitalizarDocumento } from "../services_api/inventarioService";
 import { obtenerUsuarioActual } from "../services_api/authService";
 import { formatearRutVisual } from './GestionUsuariosView';
@@ -40,7 +40,8 @@ export default function SolicitudesView({ usuario }) {
     const [modalRevisionIAAbierto, setModalRevisionIAAbierto] = useState(false);
     const [datosIA, setDatosIA] = useState(null);
     const [imagenIA, setImagenIA] = useState('');
-    const [modalRespaldoSol, setModalRespaldoSol] = useState(null);
+    const [modalVisorDoc, setModalVisorDoc] = useState(null);
+    const inputDocFinanzasRef = useRef(null);
 
     // Estado del modal (Nueva Solicitud).
     const [modalCrearAbierto, setModalCrearAbierto] = useState(false);
@@ -159,6 +160,17 @@ export default function SolicitudesView({ usuario }) {
             id_articulo: nuevoId,
             cantidad_solicitada: sugerido,
         }));
+    };
+
+    // Adjunta manualmente una foto de factura desde el equipo o cámara en Finanzas.
+    const manejarAdjuntarImagenFactura = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const b64 = await optimizarImagenParaIA(file);
+        if (b64) {
+            setFormAprobar((prev) => ({ ...prev, imagen_respaldo: b64 }));
+        }
+        e.target.value = '';
     };
 
     // Envía la nueva solicitud al servidor.
@@ -554,21 +566,37 @@ export default function SolicitudesView({ usuario }) {
                                                 </span>
                                             </td>
                                             <td>
-                                                {sol.factura_numero ? (
-                                                    <div>
-                                                        <div className="solicitud-name">FAC-{sol.factura_numero}</div>
-                                                        <div className="solicitud-sub">{sol.proveedor_nombre}</div>
-                                                        {puedeGestionarCompra && sol.factura_total && (
-                                                            <div className="solicitud-price">
-                                                                Total: ${Number(sol.factura_total).toLocaleString('es-CL')}
-                                                            </div>
-                                                        )}
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                                                    {sol.factura_numero ? (
+                                                        <div>
+                                                            <div className="solicitud-name">FAC-{sol.factura_numero}</div>
+                                                            <div className="solicitud-sub">{sol.proveedor_nombre}</div>
+                                                            {puedeGestionarCompra && sol.factura_total && (
+                                                                <div className="solicitud-price">
+                                                                    Total: ${Number(sol.factura_total).toLocaleString('es-CL')}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    ) : sol.estado === 'Rechazada' ? (
+                                                        <div className="solicitud-obs-rechazo">
+                                                            Motivo: {sol.observacion_finanzas}
+                                                        </div>
+                                                    ) : (
+                                                        <span className="solicitud-sub">Sin factura aún</span>
+                                                    )}
+
+                                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                                         {sol.factura_imagen_respaldo && (
                                                             <button
                                                                 type="button"
-                                                                onClick={() => setModalRespaldoSol(sol)}
+                                                                onClick={() =>
+                                                                    setModalVisorDoc({
+                                                                        titulo: `Factura / Guía FAC-${sol.factura_numero} · ${sol.codigo_solicitud}`,
+                                                                        subtitulo: `${sol.proveedor_nombre || 'Proveedor'} · ${sol.articulo_nombre}`,
+                                                                        url: sol.factura_imagen_respaldo,
+                                                                    })
+                                                                }
                                                                 style={{
-                                                                    marginTop: '4px',
                                                                     background: '#ecfdf5',
                                                                     border: '1px solid #a7f3d0',
                                                                     color: '#065f46',
@@ -581,20 +609,14 @@ export default function SolicitudesView({ usuario }) {
                                                                     alignItems: 'center',
                                                                     gap: '4px',
                                                                 }}
-                                                                title="Ver documento físico escaneado para validar cantidades"
+                                                                title="Ver documento de factura escaneado para validar cantidades"
                                                             >
                                                                 <Eye size={12} />
-                                                                <span>Ver Respaldo</span>
+                                                                <span>Ver Factura / Guía</span>
                                                             </button>
                                                         )}
                                                     </div>
-                                                ) : sol.estado === 'Rechazada' ? (
-                                                    <div className="solicitud-obs-rechazo">
-                                                        Motivo: {sol.observacion_finanzas}
-                                                    </div>
-                                                ) : (
-                                                    <span className="solicitud-sub">Sin factura aún</span>
-                                                )}
+                                                </div>
                                             </td>
                                             <td>
                                                 <div className="solicitud-sub">
@@ -788,32 +810,121 @@ export default function SolicitudesView({ usuario }) {
                                             <strong>Stock actual:</strong> {solicitudAprobar.stock_actual}
                                         </div>
                                     </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setModalMotorIAAbierto(true)}
-                                        disabled={cargandoIA}
-                                        style={{
-                                            background: cargandoIA ? '#94a3b8' : '#047857',
-                                            color: '#ffffff',
-                                            border: 'none',
-                                            borderRadius: '8px',
-                                            padding: '8px 12px',
-                                            fontSize: '12px',
-                                            fontWeight: 700,
-                                            cursor: cargandoIA ? 'not-allowed' : 'pointer',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '6px',
-                                        }}
-                                        title="Escanear factura o guía para autocompletar los datos"
-                                    >
-                                        {cargandoIA ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                                        <span>{cargandoIA ? 'Analizando...' : 'Digitalizar Factura con IA'}</span>
-                                    </button>
+                                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                        <input
+                                            type="file"
+                                            ref={inputDocFinanzasRef}
+                                            accept="image/*"
+                                            style={{ display: 'none' }}
+                                            onChange={manejarAdjuntarImagenFactura}
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => inputDocFinanzasRef.current?.click()}
+                                            style={{
+                                                background: '#ffffff',
+                                                color: '#047857',
+                                                border: '1px solid #047857',
+                                                borderRadius: '8px',
+                                                padding: '7px 11px',
+                                                fontSize: '12px',
+                                                fontWeight: 700,
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                            }}
+                                            title="Adjuntar foto o imagen de la factura sin usar IA"
+                                        >
+                                            <Upload size={14} />
+                                            <span>{formAprobar.imagen_respaldo ? 'Cambiar Foto' : 'Adjuntar Foto'}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setModalMotorIAAbierto(true)}
+                                            disabled={cargandoIA}
+                                            style={{
+                                                background: cargandoIA ? '#94a3b8' : '#047857',
+                                                color: '#ffffff',
+                                                border: 'none',
+                                                borderRadius: '8px',
+                                                padding: '8px 12px',
+                                                fontSize: '12px',
+                                                fontWeight: 700,
+                                                cursor: cargandoIA ? 'not-allowed' : 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '6px',
+                                            }}
+                                            title="Escanear factura o guía para autocompletar los datos"
+                                        >
+                                            {cargandoIA ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                                            <span>{cargandoIA ? 'Analizando...' : 'Digitalizar Factura con IA'}</span>
+                                        </button>
+                                    </div>
                                 </div>
+
                                 {formAprobar.imagen_respaldo && (
-                                    <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', padding: '6px 10px', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}>
-                                        ✓ Respaldo visual de factura adjuntado correctamente desde IA.
+                                    <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', padding: '8px 10px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
+                                        <img
+                                            src={obtenerUrlMedia(formAprobar.imagen_respaldo)}
+                                            alt="Respaldo de Factura"
+                                            onClick={() =>
+                                                setModalVisorDoc({
+                                                    titulo: `Respaldo de Factura · ${solicitudAprobar.codigo_solicitud}`,
+                                                    subtitulo: `${formAprobar.numero_documento ? `FAC-${formAprobar.numero_documento} · ` : ''}${solicitudAprobar.articulo_nombre}`,
+                                                    url: formAprobar.imagen_respaldo,
+                                                })
+                                            }
+                                            style={{ height: '64px', width: '82px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #6ee7b7', cursor: 'pointer', flexShrink: 0, background: '#0f172a' }}
+                                        />
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '12px' }}>
+                                            <strong>✓ Factura / Guía adjuntada</strong>
+                                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setModalVisorDoc({
+                                                            titulo: `Respaldo de Factura · ${solicitudAprobar.codigo_solicitud}`,
+                                                            subtitulo: `${formAprobar.numero_documento ? `FAC-${formAprobar.numero_documento} · ` : ''}${solicitudAprobar.articulo_nombre}`,
+                                                            url: formAprobar.imagen_respaldo,
+                                                        })
+                                                    }
+                                                    style={{
+                                                        background: '#047857',
+                                                        color: '#ffffff',
+                                                        border: 'none',
+                                                        borderRadius: '6px',
+                                                        padding: '4px 9px',
+                                                        fontSize: '11.5px',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px',
+                                                    }}
+                                                >
+                                                    <Eye size={12} />
+                                                    <span>Ampliar</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setFormAprobar((prev) => ({ ...prev, imagen_respaldo: '' }))}
+                                                    style={{
+                                                        background: '#fef2f2',
+                                                        border: '1px solid #fecaca',
+                                                        color: '#b91c1c',
+                                                        borderRadius: '6px',
+                                                        padding: '4px 8px',
+                                                        fontSize: '11.5px',
+                                                        fontWeight: 600,
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    Quitar
+                                                </button>
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
 
@@ -916,7 +1027,26 @@ export default function SolicitudesView({ usuario }) {
                                 <div className="solicitudes-descuentos-box">
                                     <div className="solicitudes-descuentos-title">
                                         <Calculator size={16} />
-                                        <span>Descuentos comerciales sucesivos (%)</span>
+                                        <span>Descuento de línea y descuentos comerciales sucesivos (%)</span>
+                                    </div>
+                                    <div className="solicitudes-field">
+                                        <label className="solicitudes-mini-label">Descuento de línea del ítem (%)</label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max="99"
+                                            value={formAprobar.descuento_porcentaje}
+                                            onChange={(e) =>
+                                                setFormAprobar({
+                                                    ...formAprobar,
+                                                    descuento_porcentaje:
+                                                        e.target.value === ''
+                                                            ? ''
+                                                            : Math.min(99, Math.max(0, Number(e.target.value))),
+                                                })
+                                            }
+                                            className="solicitudes-input"
+                                        />
                                     </div>
                                     <div className="solicitudes-descuentos-grid">
                                         <div>
@@ -1090,22 +1220,29 @@ export default function SolicitudesView({ usuario }) {
                     />
                 )}
 
-                {modalRespaldoSol && modalRespaldoSol.factura_imagen_respaldo && (
+                {modalVisorDoc && modalVisorDoc.url && (
                     <div className="solicitudes-modal-overlay" style={{ zIndex: 1150 }}>
                         <div className="solicitudes-modal-card large" style={{ overflow: 'hidden' }}>
                             <div className="solicitudes-modal-header" style={{ background: '#047857', color: '#ffffff' }}>
-                                <div className="solicitudes-modal-title">
-                                    <Receipt size={18} />
-                                    <span>Respaldo Físico - FAC-{modalRespaldoSol.factura_numero} ({modalRespaldoSol.codigo_solicitud})</span>
+                                <div className="solicitudes-modal-title" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <Receipt size={18} />
+                                        <span>{modalVisorDoc.titulo}</span>
+                                    </div>
+                                    {modalVisorDoc.subtitulo && (
+                                        <span style={{ fontSize: '11.5px', fontWeight: 500, opacity: 0.9 }}>
+                                            {modalVisorDoc.subtitulo}
+                                        </span>
+                                    )}
                                 </div>
-                                <button type="button" onClick={() => setModalRespaldoSol(null)} className="solicitudes-modal-close">
+                                <button type="button" onClick={() => setModalVisorDoc(null)} className="solicitudes-modal-close">
                                     <X size={18} />
                                 </button>
                             </div>
                             <div style={{ padding: '16px', background: '#0f172a', textAlign: 'center', maxHeight: '75vh', overflowY: 'auto' }}>
                                 <img
-                                    src={obtenerUrlMedia(modalRespaldoSol.factura_imagen_respaldo)}
-                                    alt={`Respaldo FAC-${modalRespaldoSol.factura_numero}`}
+                                    src={obtenerUrlMedia(modalVisorDoc.url)}
+                                    alt={modalVisorDoc.titulo}
                                     style={{ maxWidth: '100%', maxHeight: '68vh', objectFit: 'contain', borderRadius: '8px' }}
                                 />
                             </div>
