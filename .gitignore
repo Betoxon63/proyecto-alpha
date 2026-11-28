@@ -24,5 +24,7 @@ build/
 .vscode/
 .idea/
 
-# Bitácoras locales de auditoría.
+# Bitácoras locales de auditoría y archivos locales de prueba.
 *.log
+*.session.sql
+backend/media/

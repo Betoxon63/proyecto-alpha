@@ -1,0 +1,9 @@
+{
+  "name": "proyecto-alpha",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "dev-all": "node scripts/dev-all.js",
+    "frontend": "npm --prefix frontend run dev"
+  }
+}
