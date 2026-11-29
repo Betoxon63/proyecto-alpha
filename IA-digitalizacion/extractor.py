@@ -34,7 +34,7 @@ except ImportError:
 
 # Configuración de Google Gemini API
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite-preview").strip()
 GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 # Configuración de Ollama Local (IPv4 explícito para evitar problemas de resolución en Windows)
@@ -278,7 +278,7 @@ class ExtractorDocumentos:
         """Envía la imagen a Google Gemini mediante la Interactions API oficial."""
         url = f"{GEMINI_API_URL}?key={self.gemini_key}"
         
-        modelos_a_probar = [GEMINI_MODEL, "gemini-3-flash-preview", "gemini-3.8-flash"]
+        modelos_a_probar = [GEMINI_MODEL, "gemini-3.1-flash-lite-preview", "gemini-3-flash-preview", "gemini-3.8-flash"]
         # Eliminar duplicados manteniendo orden
         modelos_unicos = []
         for m in modelos_a_probar:

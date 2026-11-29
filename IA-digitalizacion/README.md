@@ -2,7 +2,7 @@
 
 Este módulo alberga el **motor central de procesamiento de visión artificial** para el sistema ERP de **FYAG SpA**, permitiendo digitalizar automáticamente Guías de Despacho del SII y Facturas de compra en papel mediante una arquitectura híbrida de alta disponibilidad:
 
-1. **Google Gemini (Cloud Vision - `gemini-3-flash-preview` / `gemini-3.8-flash`)**: Motor principal en la nube a través de la API oficial de Google AI Studio. Proporciona digitalización instantánea en pocos segundos con máxima precisión sin requerir GPU local.
+1. **Google Gemini (Cloud Vision - `gemini-3.1-flash-lite-preview` / `gemini-3-flash-preview` / `gemini-3.8-flash`)**: Motor principal en la nube a través de la API oficial de Google AI Studio (500 solicitudes/día en Free Tier). Proporciona digitalización instantánea en pocos segundos con máxima precisión sin requerir GPU local.
 2. **Ollama Local (Edge Vision - `qwen2.5vl:3b`)**: Motor de respaldo local para funcionamiento 100% offline ante eventuales cortes de conexión a internet en obra o bodega.
 
 ---
